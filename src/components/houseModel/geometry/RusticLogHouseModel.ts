@@ -1,6 +1,19 @@
 import * as THREE from 'three'
-import type { HouseMaterialSet } from '../materials/HouseMaterials'
+import { TEXTURE_TILE, type HouseMaterialSet } from '../materials/HouseMaterials'
 import type { HouseComponentCategory, HouseObjectMetadata } from '../types'
+import {
+  PartBatch,
+  createBox,
+  createLogGeometry,
+  createSlab,
+  frameBetween,
+  mulberry32,
+  stoneTint,
+  woodTint,
+  type BoxOptions,
+  type LogOptions,
+  type Tint,
+} from './builders'
 
 export interface BuiltHouseModel {
   rootGroup: THREE.Group
@@ -25,59 +38,76 @@ export interface BuiltHouseModel {
     upperStructure: THREE.Group
     roof: THREE.Group
   }
+  /** World-space anchor points for practical light fixtures. */
+  lightAnchors: {
+    lanterns: THREE.Vector3[]
+    windows: THREE.Vector3[]
+  }
+  /** Simple statistics about the generated model. */
+  stats: {
+    wallLogs: number
+    stones: number
+    triangles: number
+  }
 }
 
+/** Principal dimensions (metres) shared with the viewer. */
+export const HOUSE_DIMENSIONS = {
+  deckTop: 1.69,
+  deckHalfX: 5.8,
+  deckHalfZ: 4.2,
+  wallHalfX: 4.3,
+  wallHalfZ: 2.8,
+  ridgeY: 8.45,
+  chimneyTop: 9.95,
+  stairFootZ: 6.3,
+} as const
+
+const V = (x: number, y: number, z: number): THREE.Vector3 => new THREE.Vector3(x, y, z)
+
 /**
- * Procedurally constructs the exact rustic log house shown in the 5 reference images.
+ * Procedurally constructs the rustic log house, modelled on the 5 reference views:
+ * stone piers, wraparound log porch, saddle-notched round-log walls, shake roof with a
+ * front truss gable, two rear dormers and a fieldstone chimney.
  */
 export function buildRusticLogHouse(materials: HouseMaterialSet): BuiltHouseModel {
+  const M = materials
+  const T = TEXTURE_TILE
+  const rnd = mulberry32(20240611)
+  let seedCounter = 1
+  const nextSeed = (): number => seedCounter++
+
   const rootGroup = new THREE.Group()
   rootGroup.name = 'RusticLogHouse'
 
   const metadataMap = new Map<THREE.Object3D, HouseObjectMetadata>()
 
-  // Layer groups
-  const foundationGroup = new THREE.Group()
-  foundationGroup.name = 'Layer_Foundation'
+  const makeLayer = (name: string): THREE.Group => {
+    const g = new THREE.Group()
+    g.name = name
+    return g
+  }
+  const foundationGroup = makeLayer('Layer_Foundation')
+  const porchGroup = makeLayer('Layer_Porch')
+  const railingsGroup = makeLayer('Layer_Railings')
+  const stairsGroup = makeLayer('Layer_Stairs')
+  const mainWallsGroup = makeLayer('Layer_MainWalls')
+  const windowsGroup = makeLayer('Layer_Windows')
+  const doorsGroup = makeLayer('Layer_Doors')
+  const roofGroup = makeLayer('Layer_Roof')
+  const dormersGroup = makeLayer('Layer_Dormers')
+  const chimneyGroup = makeLayer('Layer_Chimney')
+  const detailsGroup = makeLayer('Layer_Details')
 
-  const porchGroup = new THREE.Group()
-  porchGroup.name = 'Layer_Porch'
+  const explodedFoundation = makeLayer('Assembly_Foundation')
+  const explodedPorch = makeLayer('Assembly_Porch')
+  const explodedMainHouse = makeLayer('Assembly_MainHouse')
+  const explodedUpperStructure = makeLayer('Assembly_UpperStructure')
+  const explodedRoof = makeLayer('Assembly_Roof')
 
-  const railingsGroup = new THREE.Group()
-  railingsGroup.name = 'Layer_Railings'
+  const stats = { wallLogs: 0, stones: 0, triangles: 0 }
+  const lightAnchors = { lanterns: [] as THREE.Vector3[], windows: [] as THREE.Vector3[] }
 
-  const stairsGroup = new THREE.Group()
-  stairsGroup.name = 'Layer_Stairs'
-
-  const mainWallsGroup = new THREE.Group()
-  mainWallsGroup.name = 'Layer_MainWalls'
-
-  const windowsGroup = new THREE.Group()
-  windowsGroup.name = 'Layer_Windows'
-
-  const doorsGroup = new THREE.Group()
-  doorsGroup.name = 'Layer_Doors'
-
-  const roofGroup = new THREE.Group()
-  roofGroup.name = 'Layer_Roof'
-
-  const dormersGroup = new THREE.Group()
-  dormersGroup.name = 'Layer_Dormers'
-
-  const chimneyGroup = new THREE.Group()
-  chimneyGroup.name = 'Layer_Chimney'
-
-  const detailsGroup = new THREE.Group()
-  detailsGroup.name = 'Layer_Details'
-
-  // Sub-assemblies for exploded view animation
-  const explodedFoundation = new THREE.Group()
-  const explodedPorch = new THREE.Group()
-  const explodedMainHouse = new THREE.Group()
-  const explodedUpperStructure = new THREE.Group()
-  const explodedRoof = new THREE.Group()
-
-  // Helper to register objects for inspection & raycasting
   const registerObject = (
     obj: THREE.Mesh | THREE.Group,
     id: string,
@@ -87,10 +117,10 @@ export function buildRusticLogHouse(materials: HouseMaterialSet): BuiltHouseMode
     positionDesc: string,
     dimDesc: string,
     description: string,
-  ) => {
-    obj.castShadow = true
-    obj.receiveShadow = true
-    const meta: HouseObjectMetadata = {
+  ): void => {
+    obj.userData.houseId = id
+    obj.userData.category = category
+    metadataMap.set(obj, {
       id,
       name,
       category,
@@ -98,117 +128,240 @@ export function buildRusticLogHouse(materials: HouseMaterialSet): BuiltHouseMode
       position: positionDesc,
       dimensions: dimDesc,
       description,
-      source: 'Multi-View Reference Reconstruction',
+      source: 'Procedural model based on 5 reference views',
       mesh: obj,
-    }
-    metadataMap.set(obj, meta)
+    })
   }
 
+  // --- Small construction helpers -------------------------------------------
+  type LogExtra = Partial<LogOptions> & { tint?: Tint; capMat?: THREE.Material; spread?: number }
+
+  const log = (
+    batch: PartBatch,
+    a: THREE.Vector3,
+    b: THREE.Vector3,
+    radius: number,
+    mat: THREE.Material,
+    o: LogExtra = {},
+  ): void => {
+    const { tint, capMat, spread, ...rest } = o
+    const geo = createLogGeometry({ length: a.distanceTo(b), radius, seed: nextSeed(), ...rest })
+    batch.addLog(geo, mat, capMat ?? M.logEndGrain, {
+      matrix: frameBetween(a, b),
+      tint: tint ?? woodTint(rnd, spread ?? 1),
+    })
+  }
+
+  type BoxExtra = BoxOptions & { rot?: readonly [number, number, number]; tint?: Tint }
+
+  const box = (
+    batch: PartBatch,
+    w: number,
+    h: number,
+    d: number,
+    mat: THREE.Material,
+    pos: readonly [number, number, number],
+    o: BoxExtra = {},
+  ): void => {
+    const { rot, tint, ...rest } = o
+    batch.add(createBox(w, h, d, { seed: nextSeed(), ...rest }), mat, {
+      position: pos,
+      rotation: rot,
+      tint: tint ?? woodTint(rnd, 0.5),
+    })
+  }
+
+  /** A board spanning two points (local Y kept upright). */
+  const board = (
+    batch: PartBatch,
+    a: THREE.Vector3,
+    b: THREE.Vector3,
+    height: number,
+    thickness: number,
+    mat: THREE.Material,
+    o: BoxExtra = {},
+  ): void => {
+    const { tint, rot: _rot, ...rest } = o
+    void _rot
+    batch.add(createBox(a.distanceTo(b), height, thickness, { seed: nextSeed(), ...rest }), mat, {
+      matrix: frameBetween(a, b),
+      tint: tint ?? woodTint(rnd, 0.5),
+    })
+  }
+
+  /** A masonry shaft built from individually modelled, slightly irregular stones. */
+  const stoneShaft = (
+    batch: PartBatch,
+    cx: number,
+    cz: number,
+    y0: number,
+    y1: number,
+    sx: number,
+    sz: number,
+    courseH: number,
+  ): void => {
+    box(batch, sx - 0.08, y1 - y0, sz - 0.08, M.mortar, [cx, (y0 + y1) / 2, cz], {
+      bevel: 0,
+      tileU: T.gravel,
+      tileV: T.gravel,
+      tint: [1, 1, 1],
+    })
+    const joint = 0.014
+    let y = y0
+    let course = 0
+    while (y < y1 - 0.03) {
+      let h = courseH * (0.8 + rnd() * 0.5)
+      if (y1 - (y + h) < courseH * 0.5) h = y1 - y
+      const alongX = course % 2 === 0
+      const lenA = alongX ? sx : sz
+      const lenB = alongX ? sz : sx
+      for (const side of [-1, 1]) {
+        const n = lenA > 0.9 ? (rnd() < 0.5 ? 3 : 2) : rnd() < 0.3 ? 1 : 2
+        const cuts: number[] = [-lenA / 2]
+        for (let k = 1; k < n; k++) cuts.push(-lenA / 2 + (lenA * (k + (rnd() - 0.5) * 0.45)) / n)
+        cuts.push(lenA / 2)
+        for (let k = 0; k < n; k++) {
+          const bulgeB = (rnd() - 0.35) * 0.035
+          const s0 = cuts[k] - (k === 0 ? (rnd() - 0.35) * 0.035 : 0)
+          const s1 = cuts[k + 1] + (k === n - 1 ? (rnd() - 0.35) * 0.035 : 0)
+          const wA = s1 - s0 - joint
+          const dB = lenB / 2 + bulgeB - joint * 0.5
+          const cA = (s0 + s1) / 2
+          const cB = side * (lenB / 4 + bulgeB / 2 + joint * 0.25)
+          const geo = createBox(alongX ? wA : dB, h - joint, alongX ? dB : wA, {
+            bevel: 0.016 + rnd() * 0.014,
+            tileU: T.stone,
+            tileV: T.stone,
+            seed: nextSeed(),
+          })
+          batch.add(geo, M.stoneMasonry, {
+            position: [cx + (alongX ? cA : cB), y + h / 2, cz + (alongX ? cB : cA)],
+            rotation: [0, (rnd() - 0.5) * 0.03, 0],
+            tint: stoneTint(rnd),
+          })
+          stats.stones++
+        }
+      }
+      y += h
+      course++
+    }
+  }
+
+  const D = HOUSE_DIMENSIONS
+  const DECK_TOP = D.deckTop
+  const PIER_TOP = 1.15
+
   // ============================================================================
-  // 1. FOUNDATION & LOWER ELEVATED AREA
+  // 1. FOUNDATION: STONE PIERS, GIRDERS, SILLS
   // ============================================================================
-  // Pier dimensions: 0.8 x 0.8, height = 1.6
-  const pierGeo = new THREE.BoxGeometry(0.8, 1.6, 0.8)
   const pierPositions = [
-    // Front edge piers
     { x: -5.4, z: 3.8 },
     { x: -3.2, z: 3.8 },
     { x: -1.4, z: 3.8 },
     { x: 1.4, z: 3.8 },
     { x: 3.2, z: 3.8 },
     { x: 5.4, z: 3.8 },
-    // Rear edge piers
     { x: -5.4, z: -3.8 },
     { x: -3.2, z: -3.8 },
     { x: -1.1, z: -3.8 },
     { x: 1.1, z: -3.8 },
     { x: 3.2, z: -3.8 },
     { x: 5.4, z: -3.8 },
-    // Intermediate side piers
     { x: -5.4, z: 0 },
     { x: 5.4, z: 0 },
-    // Interior structural piers
     { x: -2.0, z: 0 },
     { x: 2.0, z: 0 },
   ]
 
   pierPositions.forEach((pos, idx) => {
-    const pier = new THREE.Mesh(pierGeo, materials.stoneMasonry)
-    pier.position.set(pos.x, 0.8, pos.z)
+    const b = new PartBatch()
+    // footing pad
+    box(b, 0.98, 0.1, 0.98, M.stoneCap, [pos.x, 0.03, pos.z], {
+      bevel: 0.02,
+      tileU: T.stone,
+      tileV: T.stone,
+      tint: [0.8, 0.8, 0.8],
+    })
+    stoneShaft(b, pos.x, pos.z, 0.08, PIER_TOP - 0.07, 0.78, 0.78, 0.2)
+    // cap stone
+    box(b, 0.86, 0.07, 0.86, M.stoneMasonry, [pos.x, PIER_TOP - 0.035, pos.z], {
+      bevel: 0.02,
+      tileU: T.stone,
+      tileV: T.stone,
+      tint: stoneTint(rnd),
+    })
+    const pier = b.build(`Pier_${idx + 1}`)
     registerObject(
       pier,
       `foundation-pier-${idx + 1}`,
       `Stone Pier #${idx + 1}`,
       'Foundation',
-      'Rustic Fieldstone Masonry',
+      'Fieldstone masonry (individual stones, recessed mortar)',
       `X: ${pos.x.toFixed(1)}, Z: ${pos.z.toFixed(1)}`,
-      '0.8m × 1.6m × 0.8m',
-      'Structural stone foundation pillar supporting the elevated timber frame and wraparound deck.',
+      `0.8m × ${PIER_TOP.toFixed(2)}m × 0.8m`,
+      'Stone foundation pier carrying the log girders of the elevated deck.',
     )
     foundationGroup.add(pier)
   })
 
-  // Ground perimeter foundation beams / mud sills
-  const beamGeoX = new THREE.BoxGeometry(11.6, 0.25, 0.4)
-  const beamGeoZ = new THREE.BoxGeometry(0.4, 0.25, 8.0)
+  {
+    // Log girders bearing on the pier caps, plus ground sills tying the piers together.
+    const b = new PartBatch()
+    for (const z of [-3.8, 0, 3.8]) {
+      log(b, V(-5.98, PIER_TOP + 0.14, z), V(5.98, PIER_TOP + 0.14, z), 0.14, M.logWood, { taper: 0.97 })
+    }
+    for (const z of [-3.8, 3.8]) {
+      log(b, V(-5.4, 0.14, z), V(5.4, 0.14, z), 0.1, M.logWood, { capStart: false, capEnd: false, spread: 1.4 })
+    }
+    for (const x of [-5.4, 5.4]) {
+      log(b, V(x, 0.14, -3.8), V(x, 0.14, 3.8), 0.1, M.logWood, { capStart: false, capEnd: false, spread: 1.4 })
+    }
+    b.buildInto(foundationGroup)
+  }
 
-  const beamFront = new THREE.Mesh(beamGeoX, materials.logWood)
-  beamFront.position.set(0, 0.15, 3.8)
-  foundationGroup.add(beamFront)
-
-  const beamRear = new THREE.Mesh(beamGeoX, materials.logWood)
-  beamRear.position.set(0, 0.15, -3.8)
-  foundationGroup.add(beamRear)
-
-  const beamLeft = new THREE.Mesh(beamGeoZ, materials.logWood)
-  beamLeft.position.set(-5.4, 0.15, 0)
-  foundationGroup.add(beamLeft)
-
-  const beamRight = new THREE.Mesh(beamGeoZ, materials.logWood)
-  beamRight.position.set(5.4, 0.15, 0)
-  foundationGroup.add(beamRight)
-
-  // Split Firewood Cords stacked under porch between stone piers
-  const woodpileGeo = new THREE.BoxGeometry(1.4, 0.65, 0.6)
+  // Split firewood stacked between the piers.
   const woodpilePositions = [
     { x: -4.3, z: 3.8, desc: 'Front-Left Under-Deck Firewood Stack' },
     { x: 4.3, z: 3.8, desc: 'Front-Right Under-Deck Firewood Stack' },
-    { x: -2.1, z: -3.8, desc: 'Rear-Left Under-Deck Firewood Stack' },
+    { x: -2.15, z: -3.8, desc: 'Rear-Left Under-Deck Firewood Stack' },
     { x: 0, z: -3.8, desc: 'Rear-Center Under-Deck Firewood Stack' },
-    { x: 2.1, z: -3.8, desc: 'Rear-Right Under-Deck Firewood Stack' },
+    { x: 2.15, z: -3.8, desc: 'Rear-Right Under-Deck Firewood Stack' },
     { x: 4.3, z: -3.8, desc: 'Rear-Right Corner Firewood Stack' },
   ]
-
   woodpilePositions.forEach((wp, idx) => {
-    const pile = new THREE.Group()
-    pile.position.set(wp.x, 0.35, wp.z)
-
-    // Base body of stacked cords
-    const basePile = new THREE.Mesh(woodpileGeo, materials.firewoodBark)
-    pile.add(basePile)
-
-    // Stacked end-log rounds on front face for high visual realism
-    for (let r = 0; r < 3; r++) {
-      for (let c = 0; c < 5; c++) {
-        const logEnd = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.09, 0.09, 0.05, 12),
-          materials.firewoodEnd,
-        )
-        logEnd.rotation.x = Math.PI / 2
-        logEnd.position.set(-0.55 + c * 0.26 + (r % 2) * 0.1, -0.2 + r * 0.22, 0.31)
-        pile.add(logEnd)
+    const b = new PartBatch()
+    const narrow = Math.abs(wp.x) < 3
+    const baseCount = narrow ? 4 : 6
+    const rowsCount = narrow ? 3 : 4
+    const r0 = 0.085
+    for (let row = 0; row < rowsCount; row++) {
+      const count = baseCount - row
+      for (let i = 0; i < count; i++) {
+        const r = r0 * (0.82 + rnd() * 0.3)
+        const x = wp.x + (i - (count - 1) / 2) * r0 * 2.02 + (rnd() - 0.5) * 0.02
+        const y = r0 + row * r0 * 1.74 + (rnd() - 0.5) * 0.01
+        const len = 0.46 + rnd() * 0.12
+        const zc = wp.z + (rnd() - 0.5) * 0.07
+        log(b, V(x, y, zc - len / 2), V(x, y, zc + len / 2), r, M.firewoodBark, {
+          capMat: M.firewoodEnd,
+          taper: 0.96,
+          wobble: 0.06,
+          radialSegments: 9,
+          chamfer: 0.008,
+          tint: woodTint(rnd, 1.2),
+        })
       }
     }
-
+    const pile = b.build(`Firewood_${idx + 1}`)
     registerObject(
       pile,
       `firewood-stack-${idx + 1}`,
       wp.desc,
       'Details',
-      'Split Hardwood & Cedar Logs',
+      'Split hardwood and cedar rounds',
       `X: ${wp.x.toFixed(1)}, Z: ${wp.z.toFixed(1)}`,
-      '1.4m × 0.65m × 0.6m',
-      'Aged split firewood cords stacked neatly between stone foundation piers.',
+      narrow ? '0.7m × 0.5m × 0.5m' : '1.0m × 0.65m × 0.5m',
+      'Firewood rounds stacked between the stone foundation piers.',
     )
     detailsGroup.add(pile)
   })
@@ -216,385 +369,451 @@ export function buildRusticLogHouse(materials: HouseMaterialSet): BuiltHouseMode
   // ============================================================================
   // 2. WRAPAROUND PORCH & DECK
   // ============================================================================
-  // Porch deck platform: 11.6m wide, 8.4m deep, 0.18m thick at Y = 1.6
-  const deckPlatform = new THREE.Mesh(
-    new THREE.BoxGeometry(11.6, 0.18, 8.4),
-    materials.porchDeck,
-  )
-  deckPlatform.position.set(0, 1.6, 0)
-  registerObject(
-    deckPlatform,
-    'porch-deck-platform',
-    'Wraparound Porch Flooring',
-    'Porch',
-    'Aged Rustic Timber Planks',
-    'Y: 1.6m Elevation',
-    '11.6m × 0.18m × 8.4m',
-    'Continuous perimeter wraparound timber deck with plank flooring and perimeter fascia.',
-  )
-  porchGroup.add(deckPlatform)
-
-  // Porch rim beam / edge fascia
-  const deckFascia = new THREE.Mesh(
-    new THREE.BoxGeometry(11.7, 0.25, 8.5),
-    materials.porchPost,
-  )
-  deckFascia.position.set(0, 1.55, 0)
-  porchGroup.add(deckFascia)
-
-  // Protruding round floor log joist ends under the porch deck (visible in Image #1 & #2)
-  const floorLogRadius = 0.13
-  const numFloorLogs = 15
-  for (let i = 0; i < numFloorLogs; i++) {
-    const xPos = -5.18 + i * 0.74
-    // Front projecting log end
-    const logEndF = new THREE.Mesh(
-      new THREE.CylinderGeometry(floorLogRadius, floorLogRadius, 0.42, 16),
-      materials.logWood,
+  {
+    const b = new PartBatch()
+    box(b, 11.52, 0.06, 8.32, M.porchDeck, [0, DECK_TOP - 0.03, 0], {
+      bevel: 0.006,
+      tileU: T.plankU,
+      tileV: T.plankV,
+      grain: 0,
+      tint: [1, 1, 1],
+    })
+    const deck = b.build('DeckBoards')
+    registerObject(
+      deck,
+      'porch-deck-platform',
+      'Wraparound Porch Flooring',
+      'Porch',
+      'Weathered timber deck boards',
+      `Y: ${DECK_TOP.toFixed(2)}m elevation`,
+      '11.5m × 8.3m',
+      'Continuous wraparound timber deck on log joists and girders.',
     )
-    logEndF.rotation.x = Math.PI / 2
-    logEndF.position.set(xPos, 1.46, 4.25)
-    porchGroup.add(logEndF)
-
-    // Rear projecting log end
-    const logEndR = new THREE.Mesh(
-      new THREE.CylinderGeometry(floorLogRadius, floorLogRadius, 0.42, 16),
-      materials.logWood,
-    )
-    logEndR.rotation.x = Math.PI / 2
-    logEndR.position.set(xPos, 1.46, -4.25)
-    porchGroup.add(logEndR)
+    porchGroup.add(deck)
   }
 
-  // Heavy Porch Support Columns (Round Logs with capitals and bases)
+  {
+    const b = new PartBatch()
+    // floor joists
+    for (let i = 0; i < 15; i++) {
+      const x = -5.18 + i * 0.74
+      log(b, V(x, 1.53, -4.1), V(x, 1.53, 4.1), 0.1, M.logWood, { capStart: false, capEnd: false })
+    }
+    // rim logs (the visible deck edge), crossing at the corners with projecting ends
+    for (const z of [-D.deckHalfZ, D.deckHalfZ]) {
+      log(b, V(-6.2, 1.53, z), V(6.2, 1.53, z), 0.14, M.logWood, { taper: 0.97 })
+    }
+    for (const x of [-D.deckHalfX, D.deckHalfX]) {
+      log(b, V(x, 1.46, -4.6), V(x, 1.46, 4.6), 0.14, M.logWood, { taper: 0.97 })
+    }
+    b.buildInto(porchGroup)
+  }
+
   const columnPositions = [
-    // Front edge columns
     { x: -5.4, z: 3.8 },
     { x: -3.2, z: 3.8 },
-    { x: -1.3, z: 3.8 }, // Flanking left of front stairs
-    { x: 1.3, z: 3.8 }, // Flanking right of front stairs
+    { x: -1.3, z: 3.8 },
+    { x: 1.3, z: 3.8 },
     { x: 3.2, z: 3.8 },
     { x: 5.4, z: 3.8 },
-    // Rear edge columns
     { x: -5.4, z: -3.8 },
     { x: -3.2, z: -3.8 },
     { x: -1.1, z: -3.8 },
     { x: 1.1, z: -3.8 },
     { x: 3.2, z: -3.8 },
     { x: 5.4, z: -3.8 },
-    // Intermediate side columns
     { x: -5.4, z: 0 },
     { x: 5.4, z: 0 },
   ]
-
-  const postGeo = new THREE.CylinderGeometry(0.24, 0.26, 2.5, 16)
-  const postCapGeo = new THREE.CylinderGeometry(0.3, 0.26, 0.15, 16)
+  const HEADER_Y = 4.08
+  const HEADER_R = 0.17
 
   columnPositions.forEach((pos, idx) => {
-    const colGroup = new THREE.Group()
-    colGroup.position.set(pos.x, 2.85, pos.z)
-
-    const post = new THREE.Mesh(postGeo, materials.porchPost)
-    colGroup.add(post)
-
-    const base = new THREE.Mesh(postCapGeo, materials.porchPost)
-    base.position.y = -1.2
-    colGroup.add(base)
-
-    const cap = new THREE.Mesh(postCapGeo, materials.porchPost)
-    cap.position.y = 1.2
-    colGroup.add(cap)
-
+    const b = new PartBatch()
+    log(b, V(pos.x, DECK_TOP - 0.02, pos.z), V(pos.x, HEADER_Y - 0.06, pos.z), 0.185, M.porchPost, {
+      taper: 0.88,
+      flare: 0.1,
+      wobble: 0.04,
+      bow: 0.012,
+      capStart: false,
+      capEnd: false,
+      radialSegments: 18,
+    })
+    const col = b.build(`Column_${idx + 1}`)
     registerObject(
-      colGroup,
+      col,
       `porch-column-${idx + 1}`,
       `Porch Column #${idx + 1}`,
       'Porch',
-      'Debarked Pine Log',
+      'Peeled pine log',
       `X: ${pos.x.toFixed(1)}, Z: ${pos.z.toFixed(1)}`,
-      'Ø 0.5m × 2.5m',
-      'Solid round timber column supporting the lower wraparound porch hip roof overhang.',
+      `Ø 0.37m × ${(HEADER_Y - DECK_TOP).toFixed(2)}m`,
+      'Round log column carrying the porch roof header beams.',
     )
-    porchGroup.add(colGroup)
+    porchGroup.add(col)
   })
 
-  // Continuous heavy round log header beams connecting column tops under porch roof
-  const headerBeamRadius = 0.18
-  const headerBeamFront = new THREE.Mesh(
-    new THREE.CylinderGeometry(headerBeamRadius, headerBeamRadius, 11.2, 16),
-    materials.porchPost,
-  )
-  headerBeamFront.rotation.z = Math.PI / 2
-  headerBeamFront.position.set(0, 4.15, 3.8)
-  porchGroup.add(headerBeamFront)
-
-  const headerBeamRear = new THREE.Mesh(
-    new THREE.CylinderGeometry(headerBeamRadius, headerBeamRadius, 11.2, 16),
-    materials.porchPost,
-  )
-  headerBeamRear.rotation.z = Math.PI / 2
-  headerBeamRear.position.set(0, 4.15, -3.8)
-  porchGroup.add(headerBeamRear)
-
-  const headerBeamLeft = new THREE.Mesh(
-    new THREE.CylinderGeometry(headerBeamRadius, headerBeamRadius, 7.8, 16),
-    materials.porchPost,
-  )
-  headerBeamLeft.rotation.x = Math.PI / 2
-  headerBeamLeft.position.set(-5.4, 4.15, 0)
-  porchGroup.add(headerBeamLeft)
-
-  const headerBeamRight = new THREE.Mesh(
-    new THREE.CylinderGeometry(headerBeamRadius, headerBeamRadius, 7.8, 16),
-    materials.porchPost,
-  )
-  headerBeamRight.rotation.x = Math.PI / 2
-  headerBeamRight.position.set(5.4, 4.15, 0)
-  porchGroup.add(headerBeamRight)
+  {
+    // Header beams with crossing, projecting ends.
+    const b = new PartBatch()
+    for (const z of [-3.8, 3.8]) {
+      log(b, V(-5.85, HEADER_Y, z), V(5.85, HEADER_Y, z), HEADER_R, M.porchPost, { taper: 0.97 })
+    }
+    for (const x of [-5.4, 5.4]) {
+      log(b, V(x, HEADER_Y - 0.03, -4.25), V(x, HEADER_Y - 0.03, 4.25), HEADER_R, M.porchPost, { taper: 0.97 })
+    }
+    b.buildInto(porchGroup)
+  }
 
   // ============================================================================
   // 3. PORCH RAILINGS & BALUSTRADES
   // ============================================================================
-  // Railing heights: from deck Y = 1.7 to Y = 2.65 (height ~0.95m)
-  const buildRailingSection = (
-    x1: number,
-    z1: number,
-    x2: number,
-    z2: number,
-    idPrefix: string,
-    nameDesc: string,
-  ) => {
-    const length = Math.hypot(x2 - x1, z2 - z1)
-    if (length < 0.2) return
-    const angle = Math.atan2(z2 - z1, x2 - x1)
-    const midX = (x1 + x2) / 2
-    const midZ = (z1 + z2) / 2
+  const RAIL_TOP = DECK_TOP + 0.92
+  const RAIL_BOTTOM = DECK_TOP + 0.13
 
-    const railGroup = new THREE.Group()
-    railGroup.position.set(midX, 2.15, midZ)
-    railGroup.rotation.y = -angle
-
-    // Top Handrail (Rounded upper timber)
-    const topRail = new THREE.Mesh(
-      new THREE.BoxGeometry(length, 0.14, 0.18),
-      materials.railingWood,
-    )
-    topRail.position.y = 0.45
-    railGroup.add(topRail)
-
-    // Bottom Rail
-    const bottomRail = new THREE.Mesh(
-      new THREE.BoxGeometry(length, 0.1, 0.14),
-      materials.railingWood,
-    )
-    bottomRail.position.y = -0.42
-    railGroup.add(bottomRail)
-
-    // Vertical Turned Balusters
-    const numBalusters = Math.max(2, Math.floor(length / 0.22))
-    const spacing = length / (numBalusters + 1)
-    const balusterGeo = new THREE.CylinderGeometry(0.045, 0.045, 0.8, 8)
-
-    for (let i = 1; i <= numBalusters; i++) {
-      const baluster = new THREE.Mesh(balusterGeo, materials.railingWood)
-      baluster.position.set(-length / 2 + i * spacing, 0, 0)
-      railGroup.add(baluster)
+  const railSection = (b: PartBatch, p1: THREE.Vector3, p2: THREE.Vector3): void => {
+    const dir = p2.clone().sub(p1)
+    const len = dir.length()
+    dir.normalize()
+    const a = p1.clone().addScaledVector(dir, 0.14)
+    const e = p2.clone().addScaledVector(dir, -0.14)
+    const tint = woodTint(rnd, 0.8)
+    log(b, a.clone().setY(a.y + RAIL_TOP), e.clone().setY(e.y + RAIL_TOP), 0.058, M.railingWood, {
+      capStart: false,
+      capEnd: false,
+      taper: 0.97,
+      radialSegments: 10,
+      tint,
+    })
+    log(b, a.clone().setY(a.y + RAIL_BOTTOM), e.clone().setY(e.y + RAIL_BOTTOM), 0.048, M.railingWood, {
+      capStart: false,
+      capEnd: false,
+      taper: 0.97,
+      radialSegments: 8,
+      tint,
+    })
+    const span = len - 0.28
+    const n = Math.max(1, Math.round(span / 0.135) - 1)
+    for (let i = 1; i <= n; i++) {
+      const p = a.clone().addScaledVector(dir, (span * i) / (n + 1))
+      log(b, p.clone().setY(p.y + RAIL_BOTTOM), p.clone().setY(p.y + RAIL_TOP), 0.026, M.railingWood, {
+        capStart: false,
+        capEnd: false,
+        taper: 0.92,
+        wobble: 0.05,
+        radialSegments: 6,
+        spread: 0.8,
+      })
     }
-
-    registerObject(
-      railGroup,
-      `railing-${idPrefix}`,
-      nameDesc,
-      'Railings',
-      'Turned Timber & Pine Handrail',
-      `Mid: (${midX.toFixed(1)}, ${midZ.toFixed(1)})`,
-      `Span: ${length.toFixed(1)}m × 0.95m High`,
-      'Solid 3D timber porch balustrade with top handrail, bottom rail, and individual vertical spindles.',
-    )
-    railingsGroup.add(railGroup)
   }
 
-  // Front Railings (Left of stairs: -5.4 to -1.3, Right of stairs: 1.3 to 5.4)
-  buildRailingSection(-5.4, 3.8, -1.3, 3.8, 'front-left', 'Front-Left Porch Balustrade')
-  buildRailingSection(1.3, 3.8, 5.4, 3.8, 'front-right', 'Front-Right Porch Balustrade')
+  const buildRailing = (points: [number, number][], id: string, name: string): void => {
+    const b = new PartBatch()
+    let total = 0
+    for (let i = 0; i < points.length - 1; i++) {
+      const p1 = V(points[i][0], 0, points[i][1])
+      const p2 = V(points[i + 1][0], 0, points[i + 1][1])
+      total += p1.distanceTo(p2)
+      railSection(b, p1, p2)
+    }
+    const group = b.build(`Railing_${id}`)
+    const mid = points[Math.floor(points.length / 2)]
+    registerObject(
+      group,
+      `railing-${id}`,
+      name,
+      'Railings',
+      'Peeled log rails with round spindles',
+      `Around (${mid[0].toFixed(1)}, ${mid[1].toFixed(1)})`,
+      `Span: ${total.toFixed(1)}m × 0.92m high`,
+      'Log porch balustrade: round top and bottom rails with individual round spindles between the columns.',
+    )
+    railingsGroup.add(group)
+  }
 
-  // Rear Railing (Full rear span: -5.4 to 5.4)
-  buildRailingSection(-5.4, -3.8, 5.4, -3.8, 'rear-full', 'Rear Porch Balustrade')
-
-  // Left Side Railing (-5.4, 3.8 to -5.4, -3.8)
-  buildRailingSection(-5.4, -3.8, -5.4, 3.8, 'left-side', 'Left Side Porch Balustrade')
-
-  // Right Side Railing (5.4, 3.8 to 5.4, -3.8)
-  buildRailingSection(5.4, 3.8, 5.4, -3.8, 'right-side', 'Right Side Porch Balustrade')
-
-  // Newel Posts flanking front stairs
-  const newelGeo = new THREE.BoxGeometry(0.3, 1.2, 0.3)
-  const leftNewel = new THREE.Mesh(newelGeo, materials.railingWood)
-  leftNewel.position.set(-1.3, 2.2, 3.8)
-  registerObject(
-    leftNewel,
-    'newel-stair-left',
-    'Left Stair Newel Post',
-    'Railings',
-    'Solid Timber Post',
-    'X: -1.3, Z: 3.8',
-    '0.3m × 1.2m × 0.3m',
-    'Heavy timber newel post terminating the porch railing at the front staircase.',
+  buildRailing(
+    [
+      [-5.4, 3.8],
+      [-3.2, 3.8],
+      [-1.3, 3.8],
+    ],
+    'front-left',
+    'Front-Left Porch Balustrade',
   )
-  railingsGroup.add(leftNewel)
-
-  const rightNewel = new THREE.Mesh(newelGeo, materials.railingWood)
-  rightNewel.position.set(1.3, 2.2, 3.8)
-  registerObject(
-    rightNewel,
-    'newel-stair-right',
-    'Right Stair Newel Post',
-    'Railings',
-    'Solid Timber Post',
-    'X: 1.3, Z: 3.8',
-    '0.3m × 1.2m × 0.3m',
-    'Heavy timber newel post terminating the porch railing at the front staircase.',
+  buildRailing(
+    [
+      [1.3, 3.8],
+      [3.2, 3.8],
+      [5.4, 3.8],
+    ],
+    'front-right',
+    'Front-Right Porch Balustrade',
   )
-  railingsGroup.add(rightNewel)
+  buildRailing(
+    [
+      [-5.4, -3.8],
+      [-3.2, -3.8],
+      [-1.1, -3.8],
+      [1.1, -3.8],
+      [3.2, -3.8],
+      [5.4, -3.8],
+    ],
+    'rear-full',
+    'Rear Porch Balustrade',
+  )
+  buildRailing(
+    [
+      [-5.4, -3.8],
+      [-5.4, 0],
+      [-5.4, 3.8],
+    ],
+    'left-side',
+    'Left Side Porch Balustrade',
+  )
+  buildRailing(
+    [
+      [5.4, 3.8],
+      [5.4, 0],
+      [5.4, -3.8],
+    ],
+    'right-side',
+    'Right Side Porch Balustrade',
+  )
 
   // ============================================================================
   // 4. CENTRAL FRONT STAIRCASE
   // ============================================================================
-  const stairsContainer = new THREE.Group()
-  stairsContainer.position.set(0, 0, 4.4)
-
-  const numSteps = 7
-  const stairWidth = 2.2
-  const totalRise = 1.6
-  const totalRun = 1.8
-  const stepRise = totalRise / numSteps
-  const stepRun = totalRun / numSteps
-
-  for (let s = 0; s < numSteps; s++) {
-    // Tread
-    const tread = new THREE.Mesh(
-      new THREE.BoxGeometry(stairWidth, 0.08, stepRun + 0.06),
-      materials.stairWood,
-    )
-    tread.position.set(0, (s + 1) * stepRise, (numSteps - 1 - s) * stepRun)
-    stairsContainer.add(tread)
-
-    // Riser
-    const riser = new THREE.Mesh(
-      new THREE.BoxGeometry(stairWidth, stepRise, 0.05),
-      materials.stairWood,
-    )
-    riser.position.set(0, (s + 0.5) * stepRise, (numSteps - 0.5 - s) * stepRun)
-    stairsContainer.add(riser)
+  const STAIR_TOP_Z = D.deckHalfZ + 0.14
+  const STAIR_STEPS = 7
+  const STAIR_RISE = DECK_TOP / (STAIR_STEPS + 1)
+  const STAIR_RUN = 0.275
+  const STAIR_FOOT_Z = STAIR_TOP_Z + STAIR_STEPS * STAIR_RUN
+  {
+    const b = new PartBatch()
+    for (let i = 1; i <= STAIR_STEPS; i++) {
+      const y = i * STAIR_RISE
+      const z = STAIR_TOP_Z + (STAIR_STEPS - i + 0.5) * STAIR_RUN
+      box(b, 2.24, 0.07, STAIR_RUN + 0.045, M.stairWood, [0, y - 0.035, z], {
+        bevel: 0.014,
+        segments: 2,
+        grain: 0,
+        tint: woodTint(rnd, 0.7),
+      })
+    }
+    const slope = STAIR_RISE / STAIR_RUN
+    const yAt = (z: number): number => DECK_TOP - STAIR_RISE - 0.07 - 0.12 - (z - (STAIR_TOP_Z + STAIR_RUN / 2)) * slope
+    const zLow = STAIR_FOOT_Z + 0.02
+    for (const x of [-1.0, 0, 1.0]) {
+      log(b, V(x, yAt(STAIR_TOP_Z - 0.05), STAIR_TOP_Z - 0.05), V(x, Math.max(0.0, yAt(zLow)), zLow), 0.11, M.porchPost, {
+        taper: 0.96,
+        capStart: false,
+      })
+    }
+    stairsGroup.add(b.build('StairFlight'))
   }
-
-  // Left & Right Heavy Timber Stringers / Side Boards
-  const stringerLength = Math.hypot(totalRise, totalRun) + 0.4
-  const stringerAngle = Math.atan2(totalRise, totalRun)
-
-  const stringerGeo = new THREE.BoxGeometry(0.18, 0.35, stringerLength)
-  const leftStringer = new THREE.Mesh(stringerGeo, materials.porchPost)
-  leftStringer.position.set(-stairWidth / 2 - 0.08, totalRise / 2, totalRun / 2)
-  leftStringer.rotation.x = stringerAngle
-  stairsContainer.add(leftStringer)
-
-  const rightStringer = new THREE.Mesh(stringerGeo, materials.porchPost)
-  rightStringer.position.set(stairWidth / 2 + 0.08, totalRise / 2, totalRun / 2)
-  rightStringer.rotation.x = stringerAngle
-  stairsContainer.add(rightStringer)
-
-  // Stair Handrails
-  const handrailGeo = new THREE.BoxGeometry(0.12, 0.16, stringerLength)
-  const leftHandrail = new THREE.Mesh(handrailGeo, materials.railingWood)
-  leftHandrail.position.set(-stairWidth / 2 - 0.08, totalRise / 2 + 0.85, totalRun / 2)
-  leftHandrail.rotation.x = stringerAngle
-  stairsContainer.add(leftHandrail)
-
-  const rightHandrail = new THREE.Mesh(handrailGeo, materials.railingWood)
-  rightHandrail.position.set(stairWidth / 2 + 0.08, totalRise / 2 + 0.85, totalRun / 2)
-  rightHandrail.rotation.x = stringerAngle
-  stairsContainer.add(rightHandrail)
-
+  {
+    // handrails with spindles
+    const b = new PartBatch()
+    for (const sx of [-1, 1]) {
+      const x = sx * 1.2
+      const foot = V(x, 0, STAIR_FOOT_Z - 0.1)
+      const topRail = V(sx * 1.3, RAIL_TOP, 3.86)
+      const lowTop = foot.clone().setY(0.98)
+      const dz = lowTop.z - topRail.z
+      const railSlope = (topRail.y - lowTop.y) / dz
+      log(b, lowTop, topRail, 0.058, M.railingWood, { capStart: false, capEnd: false, radialSegments: 10 })
+      const lowB = lowTop.clone().setY(lowTop.y - 0.74)
+      const topB = topRail.clone().setY(topRail.y - 0.74)
+      log(b, lowB, topB, 0.045, M.railingWood, { capStart: false, capEnd: false, radialSegments: 8 })
+      const n = Math.round(dz / 0.15)
+      for (let i = 1; i < n; i++) {
+        const k = i / n
+        const z = lowTop.z - dz * k
+        const px = x + (topRail.x - x) * k
+        const yTop = lowTop.y + railSlope * dz * k
+        log(b, V(px, yTop - 0.74, z), V(px, yTop, z), 0.026, M.railingWood, {
+          capStart: false,
+          capEnd: false,
+          radialSegments: 6,
+          spread: 0.8,
+        })
+      }
+    }
+    stairsGroup.add(b.build('StairRails'))
+  }
+  const stairsContainer = new THREE.Group()
+  stairsContainer.name = 'FrontStaircase'
+  while (stairsGroup.children.length > 0) stairsContainer.add(stairsGroup.children[0])
   registerObject(
     stairsContainer,
     'front-staircase-assembly',
     'Central Front Grand Staircase',
     'Stairs',
-    'Solid Timber Treads, Heavy Stringers, & Handrails',
-    'Front Center (Z: 4.4m to 6.2m)',
-    '2.4m Wide × 7 Treads × 1.6m Rise',
-    'Authentic 7-step solid timber central entryway staircase with matching heavy side stringers and handrails.',
+    'Timber treads on log stringers, log handrails',
+    `Front center (Z: ${STAIR_TOP_Z.toFixed(1)}m to ${STAIR_FOOT_Z.toFixed(1)}m)`,
+    `2.2m wide × ${STAIR_STEPS} treads × ${DECK_TOP.toFixed(2)}m rise`,
+    'Open-riser entry stair: thick timber treads on three log stringers with spindled log handrails.',
   )
   stairsGroup.add(stairsContainer)
 
+  // Newel posts at the stair foot
+  for (const sx of [-1, 1]) {
+    const b = new PartBatch()
+    const x = sx * 1.2
+    log(b, V(x, -0.05, STAIR_FOOT_Z - 0.1), V(x, 1.16, STAIR_FOOT_Z - 0.1), 0.1, M.porchPost, {
+      capStart: false,
+      taper: 0.9,
+      flare: 0.08,
+      chamfer: 0.05,
+    })
+    const newel = b.build(sx < 0 ? 'Newel_Left' : 'Newel_Right')
+    registerObject(
+      newel,
+      sx < 0 ? 'newel-stair-left' : 'newel-stair-right',
+      sx < 0 ? 'Left Stair Newel Post' : 'Right Stair Newel Post',
+      'Railings',
+      'Peeled log post',
+      `X: ${x.toFixed(1)}, Z: ${(STAIR_FOOT_Z - 0.1).toFixed(1)}`,
+      'Ø 0.2m × 1.2m',
+      'Log newel post terminating the stair handrail at ground level.',
+    )
+    railingsGroup.add(newel)
+  }
+
   // ============================================================================
-  // 5. MAIN LOG WALLS & CORNER SADDLE-NOTCH LOG ENDS
+  // 5. MAIN LOG WALLS (ROUND LOGS, SADDLE-NOTCHED CORNERS, CHINKING)
   // ============================================================================
-  // Main house body: width = 8.6, depth = 5.6. Height from Y = 1.6 to Y = 4.4
-  // We model authentic stacked horizontal rounded logs with projecting corner ends!
-  const wallWidth = 8.6
-  const wallDepth = 5.6
-  const logRadius = 0.15
-  const logCourseHeight = 0.28
-  const numLogCourses = 10
-  const logExtend = 0.55 // protrusion past corners
+  const WX = D.wallHalfX
+  const WZ = D.wallHalfZ
+  const LOG_R = 0.15
+  const COURSE = 0.28
+  const LOG_EXT = 0.5
+  const RIDGE_Y = D.ridgeY
+  const EAVE_Z = 3.05
+  const EAVE_Y = 5.82
+  const ROOF_M = (RIDGE_Y - EAVE_Y) / EAVE_Z
+  const ROOF_T = 0.14
+  const ROOF_TV = ROOF_T * Math.sqrt(1 + ROOF_M * ROOF_M)
+  const ROOF_HALF_X = 4.95
+  const mainRoofY = (z: number): number => RIDGE_Y - ROOF_M * Math.abs(z)
 
-  // Front & Rear Wall Logs
-  const frontRearLogGeo = new THREE.CylinderGeometry(logRadius, logRadius, wallWidth + logExtend * 2, 16)
-  const sideLogGeo = new THREE.CylinderGeometry(logRadius, logRadius, wallDepth + logExtend * 2, 16)
+  interface Opening {
+    a0: number
+    a1: number
+    y0: number
+    y1: number
+  }
 
-  for (let c = 0; c < numLogCourses; c++) {
-    const yPos = 1.75 + c * logCourseHeight
+  const DOOR_W = 1.24
+  const DOOR_H = 2.13
+  const frontOpenings: Opening[] = [
+    { a0: -DOOR_W / 2 - 0.04, a1: DOOR_W / 2 + 0.04, y0: DECK_TOP - 0.2, y1: DECK_TOP + DOOR_H + 0.06 },
+    { a0: -2.4 - 0.69, a1: -2.4 + 0.69, y0: 2.05 - 0.04, y1: 3.35 + 0.04 },
+    { a0: 2.4 - 0.69, a1: 2.4 + 0.69, y0: 2.05 - 0.04, y1: 3.35 + 0.04 },
+  ]
+  const rearOpenings: Opening[] = [-2.6, -0.9, 0.9, 2.6].map((c) => ({ a0: c - 0.64, a1: c + 0.64, y0: 2.06, y1: 3.34 }))
+  const sideOpenings: Opening[] = [
+    { a0: -1.1 - 0.64, a1: -1.1 + 0.64, y0: 2.06, y1: 3.34 },
+    { a0: 1.1 - 0.64, a1: 1.1 + 0.64, y0: 2.06, y1: 3.34 },
+    { a0: -0.47, a1: 0.47, y0: 6.26, y1: 7.14 },
+  ]
 
-    // Front wall log (Z = +wallDepth/2)
-    const frontLog = new THREE.Mesh(frontRearLogGeo, materials.logWood)
-    frontLog.rotation.z = Math.PI / 2
-    frontLog.position.set(0, yPos, wallDepth / 2)
-    mainWallsGroup.add(frontLog)
+  {
+    const b = new PartBatch()
+    const course = (
+      axis: 'x' | 'z',
+      fixed: number,
+      y: number,
+      half: number,
+      openings: Opening[],
+      capEnds: boolean,
+    ): void => {
+      const tint = woodTint(rnd)
+      const r = LOG_R * (0.95 + rnd() * 0.1)
+      let segs: [number, number][] = [[-half, half]]
+      for (const o of openings) {
+        if (y + r * 0.55 > o.y0 && y - r * 0.55 < o.y1) {
+          const next: [number, number][] = []
+          for (const [s, e] of segs) {
+            if (o.a1 <= s || o.a0 >= e) {
+              next.push([s, e])
+              continue
+            }
+            if (o.a0 - s > 0.12) next.push([s, o.a0])
+            if (e - o.a1 > 0.12) next.push([o.a1, e])
+          }
+          segs = next
+        }
+      }
+      const flip = rnd() < 0.5
+      for (const [s, e] of segs) {
+        const p0 = axis === 'x' ? V(s, y, fixed) : V(fixed, y, s)
+        const p1 = axis === 'x' ? V(e, y, fixed) : V(fixed, y, e)
+        const startCap = capEnds && s === -half
+        const endCap = capEnds && e === half
+        log(b, flip ? p1 : p0, flip ? p0 : p1, r, M.logWood, {
+          tint,
+          capStart: flip ? endCap : startCap,
+          capEnd: flip ? startCap : endCap,
+          taper: 0.975,
+          wobble: 0.03,
+          chamfer: 0.035,
+        })
+        // recessed chinking strip behind the log bulge
+        const len = e - s
+        const mid = (s + e) / 2
+        const chinkTint: Tint = [0.9 + rnd() * 0.1, 0.9 + rnd() * 0.1, 0.9 + rnd() * 0.1]
+        b.add(new THREE.BoxGeometry(axis === 'x' ? len : 0.17, COURSE, axis === 'x' ? 0.17 : len), M.chinking, {
+          position: axis === 'x' ? [mid, y, fixed] : [fixed, y, mid],
+          tint: chinkTint,
+        })
+      }
+      stats.wallLogs++
+    }
 
-    // Rear wall log (Z = -wallDepth/2)
-    const rearLog = new THREE.Mesh(frontRearLogGeo, materials.logWood)
-    rearLog.rotation.z = Math.PI / 2
-    rearLog.position.set(0, yPos, -wallDepth / 2)
-    mainWallsGroup.add(rearLog)
-
-    // Left wall log (X = -wallWidth/2, offset by half course for authentic interlocking saddle notch)
-    const sideYPos = yPos + logCourseHeight * 0.5
-    const leftLog = new THREE.Mesh(sideLogGeo, materials.logWood)
-    leftLog.rotation.x = Math.PI / 2
-    leftLog.position.set(-wallWidth / 2, sideYPos, 0)
-    mainWallsGroup.add(leftLog)
-
-    // Right wall log (X = +wallWidth/2)
-    const rightLog = new THREE.Mesh(sideLogGeo, materials.logWood)
-    rightLog.rotation.x = Math.PI / 2
-    rightLog.position.set(wallWidth / 2, sideYPos, 0)
-    mainWallsGroup.add(rightLog)
-
-    // End caps for logs showing tree rings
-    const endCapGeo = new THREE.CylinderGeometry(logRadius, logRadius, 0.04, 16)
-
-    // Front-Left & Front-Right log ends
-    const capFL = new THREE.Mesh(endCapGeo, materials.logEndGrain)
-    capFL.rotation.z = Math.PI / 2
-    capFL.position.set(-wallWidth / 2 - logExtend, yPos, wallDepth / 2)
-    mainWallsGroup.add(capFL)
-
-    const capFR = new THREE.Mesh(endCapGeo, materials.logEndGrain)
-    capFR.rotation.z = Math.PI / 2
-    capFR.position.set(wallWidth / 2 + logExtend, yPos, wallDepth / 2)
-    mainWallsGroup.add(capFR)
-
-    // Rear-Left & Rear-Right log ends
-    const capRL = new THREE.Mesh(endCapGeo, materials.logEndGrain)
-    capRL.rotation.z = Math.PI / 2
-    capRL.position.set(-wallWidth / 2 - logExtend, yPos, -wallDepth / 2)
-    mainWallsGroup.add(capRL)
-
-    const capRR = new THREE.Mesh(endCapGeo, materials.logEndGrain)
-    capRR.rotation.z = Math.PI / 2
-    capRR.position.set(wallWidth / 2 + logExtend, yPos, -wallDepth / 2)
-    mainWallsGroup.add(capRR)
+    // Front & rear walls: 15 courses
+    for (let c = 0; c < 15; c++) {
+      const y = 1.75 + c * COURSE
+      course('x', WZ, y, WX + LOG_EXT, frontOpenings, true)
+      course('x', -WZ, y, WX + LOG_EXT, rearOpenings, true)
+    }
+    // Side walls sit half a course higher (saddle-notched crossing) and continue up
+    // into the gables, each course cut back to the roof line.
+    for (let c = 0; ; c++) {
+      const y = 1.75 + COURSE * 0.5 + c * COURSE
+      const roofHalf = (RIDGE_Y - ROOF_TV - (y + LOG_R) - 0.02) / ROOF_M
+      if (roofHalf < 0.45) break
+      const half = Math.min(WZ + LOG_EXT, roofHalf)
+      course('z', -WX, y, half, sideOpenings, true)
+      course('z', WX, y, half, sideOpenings, true)
+    }
+    // Gable peak infill behind the top courses
+    for (const x of [-WX, WX]) {
+      const slab = createSlab(
+        [V(x, 7.55, -0.8), V(x, 7.55, 0.8), V(x, RIDGE_Y - ROOF_TV, 0)],
+        0.1,
+        T.woodU,
+        T.woodV,
+        V(Math.sign(x), 0, 0),
+      )
+      b.add(slab.top, M.roofDeck, { tint: [0.8, 0.8, 0.8] })
+      b.add(slab.rest, M.roofDeck, { tint: [0.8, 0.8, 0.8] })
+    }
+    // Purlin and ridge-pole ends projecting through the gables
+    for (const sx of [-1, 1]) {
+      const x0 = sx * (WX - 0.4)
+      const x1 = sx * (ROOF_HALF_X - 0.08)
+      log(b, V(x0, RIDGE_Y - ROOF_TV - 0.17, 0), V(x1, RIDGE_Y - ROOF_TV - 0.17, 0), 0.16, M.porchPost, {
+        capStart: false,
+      })
+      for (const z of [-1.55, 1.55]) {
+        const y = mainRoofY(z) - ROOF_TV - 0.145
+        log(b, V(x0, y, z), V(x1, y, z), 0.13, M.porchPost, { capStart: false })
+      }
+    }
+    b.buildInto(mainWallsGroup)
+    mainWallsGroup.userData.logCount = stats.wallLogs
+    mainWallsGroup.userData.logProfile = 'round'
   }
 
   registerObject(
@@ -602,104 +821,23 @@ export function buildRusticLogHouse(materials: HouseMaterialSet): BuiltHouseMode
     'main-log-walls',
     'Horizontal Log Wall System',
     'Main Walls',
-    'Hand-Hewn Honey Pine Logs',
-    '1st Floor (Y: 1.6m to 4.4m)',
-    '8.6m Wide × 5.6m Deep × 10 Log Courses',
-    'Full horizontal log wall structure with authentic saddle-notched interlocking corner extensions and end-grain rings.',
+    'Peeled round pine logs with chinking',
+    `Y: ${DECK_TOP.toFixed(2)}m to gable peaks`,
+    `8.6m wide × 5.6m deep, ${stats.wallLogs} log courses`,
+    'Stacked round-log walls with saddle-notched crossing corners, projecting log ends, chinking between courses and log gables.',
   )
 
   // ============================================================================
-  // 6. DOORS & WINDOWS (MATCHING ALL REFERENCE ELEVATIONS)
+  // 6. DOORS & WINDOWS
   // ============================================================================
-  // Front Entry Door (Z = 2.8, X = 0)
-  const frontDoorGroup = new THREE.Group()
-  frontDoorGroup.position.set(0, 2.7, 2.85)
+  const F = M.windowFrame
+  const frameTint = (): Tint => woodTint(rnd, 0.35)
 
-  const doorFrame = new THREE.Mesh(
-    new THREE.BoxGeometry(1.4, 2.3, 0.2),
-    materials.windowFrame,
-  )
-  frontDoorGroup.add(doorFrame)
-
-  const doorLeaf = new THREE.Mesh(
-    new THREE.BoxGeometry(1.15, 2.1, 0.08),
-    materials.doorWood,
-  )
-  doorLeaf.position.z = 0.02
-  frontDoorGroup.add(doorLeaf)
-
-  // Arched upper glass panes in door
-  const doorGlass = new THREE.Mesh(
-    new THREE.BoxGeometry(0.7, 0.65, 0.04),
-    materials.glass,
-  )
-  doorGlass.position.set(0, 0.45, 0.05)
-  frontDoorGroup.add(doorGlass)
-
-  // Door hardware
-  const doorknob = new THREE.Mesh(
-    new THREE.SphereGeometry(0.04, 12, 12),
-    materials.metalFlue,
-  )
-  doorknob.position.set(0.45, -0.05, 0.08)
-  frontDoorGroup.add(doorknob)
-
-  // Exterior Carriage Lanterns flanking front door (Visible on luxury timber cabins)
-  const buildLantern = (lx: number) => {
-    const lanternGroup = new THREE.Group()
-    lanternGroup.position.set(lx, 0.35, 0.16)
-
-    // Wrought iron wall bracket
-    const bracket = new THREE.Mesh(
-      new THREE.BoxGeometry(0.06, 0.24, 0.12),
-      materials.lanternIron,
-    )
-    lanternGroup.add(bracket)
-
-    // Lantern cage
-    const cage = new THREE.Mesh(
-      new THREE.BoxGeometry(0.16, 0.28, 0.16),
-      materials.lanternIron,
-    )
-    cage.position.set(0, -0.02, 0.1)
-    lanternGroup.add(cage)
-
-    // Glowing warm glass mantle
-    const mantle = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.055, 0.055, 0.18, 12),
-      materials.lanternGlow,
-    )
-    mantle.position.set(0, -0.02, 0.1)
-    lanternGroup.add(mantle)
-
-    // Pyramid roof cap
-    const cap = new THREE.Mesh(
-      new THREE.ConeGeometry(0.13, 0.1, 4),
-      materials.lanternIron,
-    )
-    cap.rotation.y = Math.PI / 4
-    cap.position.set(0, 0.16, 0.1)
-    lanternGroup.add(cap)
-
-    return lanternGroup
+  const addGlazing = (b: PartBatch, w: number, h: number, z: number, backZ: number): void => {
+    b.add(new THREE.PlaneGeometry(w, h), M.glass, { position: [0, 0, z] })
+    b.add(new THREE.PlaneGeometry(w + 0.02, h + 0.02), M.interiorBackdrop, { position: [0, 0, backZ] })
   }
 
-  frontDoorGroup.add(buildLantern(-0.95))
-  frontDoorGroup.add(buildLantern(0.95))
-
-  registerObject(
-    frontDoorGroup,
-    'front-entry-door',
-    'Front Entrance Timber Door',
-    'Doors',
-    'Paneled Rustic Wood with Glazed Upper Lights & Iron Lanterns',
-    'Front Center (Z: 2.85m, Y: 2.7m)',
-    '1.4m × 2.3m Heavy Timber Entry',
-    'Rustic front door with raised timber panels, arched upper window panes, dark iron hardware, and twin carriage lanterns.',
-  )
-  doorsGroup.add(frontDoorGroup)
-
-  // Reusable 4-Pane Architectural Window Maker with Interior Depth
   const createWindow = (
     w: number,
     h: number,
@@ -710,660 +848,750 @@ export function buildRusticLogHouse(materials: HouseMaterialSet): BuiltHouseMode
     id: string,
     name: string,
     posDesc: string,
-  ) => {
-    const winGroup = new THREE.Group()
+    parent: THREE.Object3D = windowsGroup,
+    panes: [number, number] = [2, 2],
+  ): THREE.Group => {
+    const b = new PartBatch()
+    const z0 = -0.3
+    const z1 = 0.165
+    const dl = z1 - z0
+    const zc = (z0 + z1) / 2
+    // jamb liner
+    box(b, 0.04, h + 0.08, dl, F, [-(w / 2 + 0.02), 0, zc], { grain: 1, bevel: 0.004, tint: frameTint() })
+    box(b, 0.04, h + 0.08, dl, F, [w / 2 + 0.02, 0, zc], { grain: 1, bevel: 0.004, tint: frameTint() })
+    box(b, w, 0.04, dl, F, [0, h / 2 + 0.02, zc], { bevel: 0.004, tint: frameTint() })
+    box(b, w, 0.04, dl, F, [0, -h / 2 - 0.02, zc], { bevel: 0.004, tint: frameTint() })
+    // exterior casing
+    const cw = 0.11
+    const ct = 0.05
+    const cz = z1 + ct / 2
+    box(b, cw, h + 0.1, ct, F, [-(w / 2 + cw / 2 + 0.02), 0, cz], { grain: 1, bevel: 0.012, tint: frameTint() })
+    box(b, cw, h + 0.1, ct, F, [w / 2 + cw / 2 + 0.02, 0, cz], { grain: 1, bevel: 0.012, tint: frameTint() })
+    box(b, w + 2 * cw + 0.14, cw + 0.02, ct + 0.02, F, [0, h / 2 + cw / 2 + 0.04, cz + 0.005], {
+      bevel: 0.012,
+      tint: frameTint(),
+    })
+    // sloped sill and apron
+    box(b, w + 2 * cw + 0.18, 0.06, 0.22, F, [0, -h / 2 - 0.07, z1 + 0.04], {
+      rot: [0.13, 0, 0],
+      bevel: 0.014,
+      segments: 2,
+      tint: frameTint(),
+    })
+    box(b, w + 2 * cw, 0.09, 0.03, F, [0, -h / 2 - 0.155, z1 + 0.015], { bevel: 0.008, tint: frameTint() })
+    // sash
+    const sw = 0.05
+    const sz = 0.03
+    box(b, sw, h, 0.045, F, [-(w / 2 - sw / 2), 0, sz], { grain: 1, bevel: 0.006, tint: frameTint() })
+    box(b, sw, h, 0.045, F, [w / 2 - sw / 2, 0, sz], { grain: 1, bevel: 0.006, tint: frameTint() })
+    box(b, w - 2 * sw, sw, 0.045, F, [0, h / 2 - sw / 2, sz], { bevel: 0.006, tint: frameTint() })
+    box(b, w - 2 * sw, sw + 0.015, 0.045, F, [0, -h / 2 + sw / 2 + 0.007, sz], { bevel: 0.006, tint: frameTint() })
+    // muntins
+    const gw = w - 2 * sw
+    const gh = h - 2 * sw
+    for (let i = 1; i < panes[0]; i++) {
+      box(b, 0.024, gh, 0.03, F, [-gw / 2 + (gw * i) / panes[0], 0, sz], { grain: 1, bevel: 0.004, tint: frameTint() })
+    }
+    for (let j = 1; j < panes[1]; j++) {
+      box(b, gw, j === 1 && panes[1] === 2 ? 0.036 : 0.024, 0.03, F, [0, -gh / 2 + (gh * j) / panes[1], sz], {
+        bevel: 0.004,
+        tint: frameTint(),
+      })
+    }
+    addGlazing(b, gw, gh, sz - 0.005, z0 + 0.01)
+    const winGroup = b.build(`Window_${id}`)
     winGroup.position.set(x, y, z)
     winGroup.rotation.y = rotY
-
-    // Outer Timber Casing / Frame
-    const frame = new THREE.Mesh(
-      new THREE.BoxGeometry(w + 0.2, h + 0.2, 0.18),
-      materials.windowFrame,
-    )
-    winGroup.add(frame)
-
-    // Projecting Heavy Timber Sill
-    const sill = new THREE.Mesh(
-      new THREE.BoxGeometry(w + 0.35, 0.12, 0.28),
-      materials.windowFrame,
-    )
-    sill.position.set(0, -h / 2 - 0.04, 0.05)
-    winGroup.add(sill)
-
-    // Glass Panes
-    const glassPane = new THREE.Mesh(
-      new THREE.BoxGeometry(w, h, 0.03),
-      materials.glass,
-    )
-    winGroup.add(glassPane)
-
-    // Interior Room Backdrop (gives windows lifelike interior depth instead of transparent void)
-    const interiorBack = new THREE.Mesh(
-      new THREE.BoxGeometry(w - 0.02, h - 0.02, 0.02),
-      materials.interiorBackdrop,
-    )
-    interiorBack.position.z = -0.06
-    winGroup.add(interiorBack)
-
-    // Vertical Muntin
-    const vertMuntin = new THREE.Mesh(
-      new THREE.BoxGeometry(0.05, h, 0.05),
-      materials.windowFrame,
-    )
-    vertMuntin.position.z = 0.02
-    winGroup.add(vertMuntin)
-
-    // Horizontal Muntin
-    const horizMuntin = new THREE.Mesh(
-      new THREE.BoxGeometry(w, 0.05, 0.05),
-      materials.windowFrame,
-    )
-    horizMuntin.position.z = 0.02
-    winGroup.add(horizMuntin)
-
     registerObject(
       winGroup,
       id,
       name,
       'Windows',
-      'Timber Frame & Divided Light Glass',
+      'Stained timber frame, divided-light glazing',
       posDesc,
-      `${w.toFixed(1)}m × ${h.toFixed(1)}m Window`,
-      'Classic 4-pane divided light window with heavy timber surround, interior depth, and protruding sill.',
+      `${w.toFixed(1)}m × ${h.toFixed(1)}m window`,
+      'Divided-light window set into the log wall: jamb liner, exterior casing, sloped sill, sash and muntins.',
     )
-    windowsGroup.add(winGroup)
+    parent.add(winGroup)
+    return winGroup
   }
 
-  // Front Windows (Flanking Door at Z = 2.82)
-  createWindow(1.3, 1.3, -2.4, 2.7, 2.82, 0, 'window-front-left', 'Front-Left Main Window', 'Front Facade Left')
-  createWindow(1.3, 1.3, 2.4, 2.7, 2.82, 0, 'window-front-right', 'Front-Right Main Window', 'Front Facade Right')
+  createWindow(1.3, 1.3, -2.4, 2.7, WZ, 0, 'window-front-left', 'Front-Left Main Window', 'Front Facade Left')
+  createWindow(1.3, 1.3, 2.4, 2.7, WZ, 0, 'window-front-right', 'Front-Right Main Window', 'Front Facade Right')
+  createWindow(1.2, 1.2, -WX, 2.7, 1.1, -Math.PI / 2, 'window-left-1', 'Left Facade Window #1', 'Left Side Wall')
+  createWindow(1.2, 1.2, -WX, 2.7, -1.1, -Math.PI / 2, 'window-left-2', 'Left Facade Window #2', 'Left Side Wall')
+  createWindow(1.2, 1.2, WX, 2.7, 1.1, Math.PI / 2, 'window-right-1', 'Right Facade Window #1', 'Right Side Wall')
+  createWindow(1.2, 1.2, WX, 2.7, -1.1, Math.PI / 2, 'window-right-2', 'Right Facade Window #2', 'Right Side Wall')
+  createWindow(1.2, 1.2, -2.6, 2.7, -WZ, Math.PI, 'window-rear-1', 'Rear Facade Window #1', 'Rear Wall Left')
+  createWindow(1.2, 1.2, -0.9, 2.7, -WZ, Math.PI, 'window-rear-2', 'Rear Facade Window #2', 'Rear Wall Center-Left')
+  createWindow(1.2, 1.2, 0.9, 2.7, -WZ, Math.PI, 'window-rear-3', 'Rear Facade Window #3', 'Rear Wall Center-Right')
+  createWindow(1.2, 1.2, 2.6, 2.7, -WZ, Math.PI, 'window-rear-4', 'Rear Facade Window #4', 'Rear Wall Right')
+  createWindow(0.8, 0.8, -WX, 6.7, 0, -Math.PI / 2, 'window-gable-left', 'Left Gable Loft Window', 'Left Gable')
+  createWindow(0.8, 0.8, WX, 6.7, 0, Math.PI / 2, 'window-gable-right', 'Right Gable Loft Window', 'Right Gable')
 
-  // Left Side Windows (X = -4.32, facing negative X)
-  createWindow(1.2, 1.2, -4.32, 2.7, 1.1, -Math.PI / 2, 'window-left-1', 'Left Facade Window #1', 'Left Side Wall')
-  createWindow(1.2, 1.2, -4.32, 2.7, -1.1, -Math.PI / 2, 'window-left-2', 'Left Facade Window #2', 'Left Side Wall')
+  lightAnchors.windows.push(V(-2.4, 2.9, WZ + 0.9), V(2.4, 2.9, WZ + 0.9), V(0, 2.9, -WZ - 0.9))
 
-  // Right Side Windows (X = 4.32, facing positive X)
-  createWindow(1.2, 1.2, 4.32, 2.7, 1.1, Math.PI / 2, 'window-right-1', 'Right Facade Window #1', 'Right Side Wall')
-  createWindow(1.2, 1.2, 4.32, 2.7, -1.1, Math.PI / 2, 'window-right-2', 'Right Facade Window #2', 'Right Side Wall')
+  // Front entry door
+  {
+    const b = new PartBatch()
+    const w = DOOR_W
+    const h = DOOR_H
+    const z0 = -0.3
+    const z1 = 0.165
+    const dl = z1 - z0
+    const zc = (z0 + z1) / 2
+    box(b, 0.045, h + 0.05, dl, F, [-(w / 2 + 0.022), 0, zc], { grain: 1, bevel: 0.004, tint: frameTint() })
+    box(b, 0.045, h + 0.05, dl, F, [w / 2 + 0.022, 0, zc], { grain: 1, bevel: 0.004, tint: frameTint() })
+    box(b, w, 0.045, dl, F, [0, h / 2 + 0.022, zc], { bevel: 0.004, tint: frameTint() })
+    const cw = 0.13
+    const cz = z1 + 0.028
+    box(b, cw, h + 0.06, 0.055, F, [-(w / 2 + cw / 2 + 0.03), 0, cz], { grain: 1, bevel: 0.014, tint: frameTint() })
+    box(b, cw, h + 0.06, 0.055, F, [w / 2 + cw / 2 + 0.03, 0, cz], { grain: 1, bevel: 0.014, tint: frameTint() })
+    box(b, w + 2 * cw + 0.2, cw + 0.04, 0.075, F, [0, h / 2 + cw / 2 + 0.06, cz + 0.008], {
+      bevel: 0.014,
+      tint: frameTint(),
+    })
+    // threshold
+    box(b, w + 0.1, 0.04, 0.34, F, [0, -h / 2 + 0.005, 0.05], { bevel: 0.01, tint: [0.7, 0.7, 0.7] })
+    // door leaf
+    const DW = M.doorWood
+    const lz = 0.0
+    const stile = 0.15
+    const doorTint = (): Tint => woodTint(rnd, 0.3)
+    box(b, stile, h - 0.03, 0.055, DW, [-(w / 2 - stile / 2), 0, lz], { grain: 1, bevel: 0.008, tint: doorTint() })
+    box(b, stile, h - 0.03, 0.055, DW, [w / 2 - stile / 2, 0, lz], { grain: 1, bevel: 0.008, tint: doorTint() })
+    const iw = w - 2 * stile
+    const yTop = h / 2 - 0.015
+    const yBot = -h / 2 + 0.015
+    box(b, iw, 0.15, 0.055, DW, [0, yTop - 0.075, lz], { bevel: 0.008, tint: doorTint() })
+    box(b, iw, 0.24, 0.055, DW, [0, yBot + 0.12, lz], { bevel: 0.008, tint: doorTint() })
+    const lockY = -0.08
+    box(b, iw, 0.16, 0.055, DW, [0, lockY, lz], { bevel: 0.008, tint: doorTint() })
+    // lower plank panel
+    const panelBottom = yBot + 0.24
+    const panelTop = lockY - 0.08
+    const ph = panelTop - panelBottom
+    for (let i = 0; i < 4; i++) {
+      const pw = iw / 4
+      box(b, pw - 0.006, ph, 0.03, DW, [-iw / 2 + pw * (i + 0.5), (panelTop + panelBottom) / 2, lz - 0.006], {
+        grain: 1,
+        bevel: 0.006,
+        tint: doorTint(),
+      })
+    }
+    // upper glazed lights
+    const glassBottom = lockY + 0.08
+    const glassTop = yTop - 0.15
+    const gh = glassTop - glassBottom
+    const gy = (glassTop + glassBottom) / 2
+    box(b, 0.03, gh, 0.035, DW, [0, gy, lz], { grain: 1, bevel: 0.004, tint: doorTint() })
+    box(b, iw, 0.03, 0.035, DW, [0, gy, lz], { bevel: 0.004, tint: doorTint() })
+    b.add(new THREE.PlaneGeometry(iw, gh), M.glass, { position: [0, gy, lz] })
+    b.add(new THREE.PlaneGeometry(w, h), M.interiorBackdrop, { position: [0, 0, z0 + 0.01] })
+    // hardware
+    box(b, 0.045, 0.22, 0.012, M.metalFlue, [w / 2 - 0.075, lockY, lz + 0.034], {
+      bevel: 0.004,
+      tileU: 0.5,
+      tileV: 0.5,
+      tint: [0.5, 0.5, 0.5],
+    })
+    const lever = new THREE.CylinderGeometry(0.011, 0.011, 0.12, 8)
+    b.add(lever, M.metalFlue, {
+      position: [w / 2 - 0.12, lockY + 0.03, lz + 0.07],
+      rotation: [0, 0, Math.PI / 2],
+      tint: [0.5, 0.5, 0.5],
+    })
+    b.add(new THREE.CylinderGeometry(0.014, 0.014, 0.05, 8), M.metalFlue, {
+      position: [w / 2 - 0.075, lockY + 0.03, lz + 0.05],
+      rotation: [Math.PI / 2, 0, 0],
+      tint: [0.5, 0.5, 0.5],
+    })
 
-  // Rear Windows (Z = -2.82, facing negative Z)
-  createWindow(1.2, 1.2, -2.6, 2.7, -2.82, Math.PI, 'window-rear-1', 'Rear Facade Window #1', 'Rear Wall Left')
-  createWindow(1.2, 1.2, -0.9, 2.7, -2.82, Math.PI, 'window-rear-2', 'Rear Facade Window #2', 'Rear Wall Center-Left')
-  createWindow(1.2, 1.2, 0.9, 2.7, -2.82, Math.PI, 'window-rear-3', 'Rear Facade Window #3', 'Rear Wall Center-Right')
-  createWindow(1.2, 1.2, 2.6, 2.7, -2.82, Math.PI, 'window-rear-4', 'Rear Facade Window #4', 'Rear Wall Right')
+    // Wall lanterns flanking the door
+    const lanternY = 0.42
+    for (const lx of [-1.0, 1.0]) {
+      const iron = M.lanternIron
+      const base: [number, number, number] = [lx, lanternY, 0.17]
+      box(b, 0.1, 0.26, 0.02, iron, [base[0], base[1], base[2]], { bevel: 0.004, tileU: 0.5, tileV: 0.5, tint: [1, 1, 1] })
+      box(b, 0.025, 0.025, 0.13, iron, [base[0], base[1] + 0.09, base[2] + 0.07], {
+        bevel: 0.003,
+        tileU: 0.5,
+        tileV: 0.5,
+        tint: [1, 1, 1],
+      })
+      const cx = base[0]
+      const cy = base[1] - 0.02
+      const cz2 = base[2] + 0.13
+      for (const [px, pz] of [
+        [-0.065, -0.065],
+        [0.065, -0.065],
+        [-0.065, 0.065],
+        [0.065, 0.065],
+      ]) {
+        box(b, 0.012, 0.24, 0.012, iron, [cx + px, cy, cz2 + pz], { bevel: 0, tileU: 0.5, tileV: 0.5, tint: [1, 1, 1] })
+      }
+      box(b, 0.15, 0.014, 0.15, iron, [cx, cy - 0.12, cz2], { bevel: 0.003, tileU: 0.5, tileV: 0.5, tint: [1, 1, 1] })
+      const hood = new THREE.ConeGeometry(0.13, 0.09, 4)
+      b.add(hood, iron, { position: [cx, cy + 0.165, cz2], rotation: [0, Math.PI / 4, 0] })
+      b.add(new THREE.CylinderGeometry(0.04, 0.05, 0.16, 10), M.lanternGlow, { position: [cx, cy - 0.02, cz2] })
+    }
 
-  // ============================================================================
-  // 7. LOWER PORCH WRAPAROUND ROOF (HIP SKIRT)
-  // ============================================================================
-  // A 4-sided hip roof skirt covering the porch, sloping from eave (Y = 4.0) up to wall (Y = 4.7)
-  const porchRoofGroup = new THREE.Group()
-  porchRoofGroup.position.set(0, 4.35, 0)
-
-  // Front hip roof plane
-  const frontHipGeo = new THREE.BufferGeometry()
-  const frontHipVertices = new Float32Array([
-    // Quad made of 2 triangles: outer edge (-5.9 to 5.9, Z = 4.3, Y = -0.35) up to wall (-4.4 to 4.4, Z = 2.85, Y = 0.35)
-    -5.9, -0.35, 4.3,
-     5.9, -0.35, 4.3,
-     4.4,  0.35, 2.85,
-
-    -5.9, -0.35, 4.3,
-     4.4,  0.35, 2.85,
-    -4.4,  0.35, 2.85,
-  ])
-  frontHipGeo.setAttribute('position', new THREE.BufferAttribute(frontHipVertices, 3))
-  frontHipGeo.computeVertexNormals()
-  const frontHipMesh = new THREE.Mesh(frontHipGeo, materials.shingleRoof)
-  porchRoofGroup.add(frontHipMesh)
-
-  // Rear hip roof plane
-  const rearHipGeo = new THREE.BufferGeometry()
-  const rearHipVertices = new Float32Array([
-     5.9, -0.35, -4.3,
-    -5.9, -0.35, -4.3,
-    -4.4,  0.35, -2.85,
-
-     5.9, -0.35, -4.3,
-    -4.4,  0.35, -2.85,
-     4.4,  0.35, -2.85,
-  ])
-  rearHipGeo.setAttribute('position', new THREE.BufferAttribute(rearHipVertices, 3))
-  rearHipGeo.computeVertexNormals()
-  const rearHipMesh = new THREE.Mesh(rearHipGeo, materials.shingleRoof)
-  porchRoofGroup.add(rearHipMesh)
-
-  // Left hip roof plane
-  const leftHipGeo = new THREE.BufferGeometry()
-  const leftHipVertices = new Float32Array([
-    -5.9, -0.35, -4.3,
-    -5.9, -0.35,  4.3,
-    -4.4,  0.35,  2.85,
-
-    -5.9, -0.35, -4.3,
-    -4.4,  0.35,  2.85,
-    -4.4,  0.35, -2.85,
-  ])
-  leftHipGeo.setAttribute('position', new THREE.BufferAttribute(leftHipVertices, 3))
-  leftHipGeo.computeVertexNormals()
-  const leftHipMesh = new THREE.Mesh(leftHipGeo, materials.shingleRoof)
-  porchRoofGroup.add(leftHipMesh)
-
-  // Right hip roof plane
-  const rightHipGeo = new THREE.BufferGeometry()
-  const rightHipVertices = new Float32Array([
-     5.9, -0.35,  4.3,
-     5.9, -0.35, -4.3,
-     4.4,  0.35, -2.85,
-
-     5.9, -0.35,  4.3,
-     4.4,  0.35, -2.85,
-     4.4,  0.35,  2.85,
-  ])
-  rightHipGeo.setAttribute('position', new THREE.BufferAttribute(rightHipVertices, 3))
-  rightHipGeo.computeVertexNormals()
-  const rightHipMesh = new THREE.Mesh(rightHipGeo, materials.shingleRoof)
-  porchRoofGroup.add(rightHipMesh)
-
-  // Lower eave fascia board trim
-  const eaveTrimGeoX = new THREE.BoxGeometry(11.9, 0.16, 0.18)
-  const eaveTrimGeoZ = new THREE.BoxGeometry(0.18, 0.16, 8.7)
-
-  const trimF = new THREE.Mesh(eaveTrimGeoX, materials.shingleTrim)
-  trimF.position.set(0, -0.35, 4.3)
-  porchRoofGroup.add(trimF)
-
-  const trimR = new THREE.Mesh(eaveTrimGeoX, materials.shingleTrim)
-  trimR.position.set(0, -0.35, -4.3)
-  porchRoofGroup.add(trimR)
-
-  const trimL = new THREE.Mesh(eaveTrimGeoZ, materials.shingleTrim)
-  trimL.position.set(-5.9, -0.35, 0)
-  porchRoofGroup.add(trimL)
-
-  const trimRt = new THREE.Mesh(eaveTrimGeoZ, materials.shingleTrim)
-  trimRt.position.set(5.9, -0.35, 0)
-  porchRoofGroup.add(trimRt)
-
-  // Exposed heavy timber rafter tails protruding under porch eaves (Classic craftsman timber feature)
-  const rafterTailGeo = new THREE.BoxGeometry(0.12, 0.14, 0.45)
-  // Front eave rafter tails
-  for (let x = -5.4; x <= 5.4; x += 0.72) {
-    const tailF = new THREE.Mesh(rafterTailGeo, materials.porchPost)
-    tailF.position.set(x, -0.42, 4.22)
-    tailF.rotation.x = 0.42
-    porchRoofGroup.add(tailF)
-
-    const tailR = new THREE.Mesh(rafterTailGeo, materials.porchPost)
-    tailR.position.set(x, -0.42, -4.22)
-    tailR.rotation.x = -0.42
-    porchRoofGroup.add(tailR)
+    const doorGroup = b.build('FrontDoor')
+    const doorY = DECK_TOP + h / 2 + 0.02
+    doorGroup.position.set(0, doorY, WZ)
+    registerObject(
+      doorGroup,
+      'front-entry-door',
+      'Front Entrance Timber Door',
+      'Doors',
+      'Stained plank door with glazed upper lights, iron hardware and lanterns',
+      `Front center (Z: ${WZ.toFixed(1)}m)`,
+      `${w.toFixed(2)}m × ${h.toFixed(2)}m`,
+      'Frame-and-plank entry door with four glazed upper lights, lever handle and a pair of iron wall lanterns.',
+    )
+    doorsGroup.add(doorGroup)
+    lightAnchors.lanterns.push(V(-1.0, doorY + lanternY, WZ + 0.42), V(1.0, doorY + lanternY, WZ + 0.42))
   }
 
-  // Left and Right eave rafter tails
-  const rafterTailSideGeo = new THREE.BoxGeometry(0.45, 0.14, 0.12)
-  for (let z = -3.8; z <= 3.8; z += 0.76) {
-    const tailL = new THREE.Mesh(rafterTailSideGeo, materials.porchPost)
-    tailL.position.set(-5.82, -0.42, z)
-    tailL.rotation.z = -0.42
-    porchRoofGroup.add(tailL)
+  // ============================================================================
+  // 7. PORCH HIP ROOF
+  // ============================================================================
+  const PORCH_EAVE_Y = 4.2
+  const PORCH_WALL_Y = 4.95
+  const PORCH_OUT_X = 5.95
+  const PORCH_OUT_Z = 4.35
+  const PORCH_IN_X = 4.45
+  const PORCH_IN_Z = 2.85
+  const PORCH_T = 0.09
+  const PORCH_M = (PORCH_WALL_Y - PORCH_EAVE_Y) / (PORCH_OUT_Z - PORCH_IN_Z)
 
-    const tailRt = new THREE.Mesh(rafterTailSideGeo, materials.porchPost)
-    tailRt.position.set(5.82, -0.42, z)
-    tailRt.rotation.z = 0.42
-    porchRoofGroup.add(tailRt)
+  const roofPlane = (b: PartBatch, pts: THREE.Vector3[], thickness: number, shade = 1): void => {
+    const slab = createSlab(pts, thickness, T.shingleU, T.shingleV)
+    const k = shade * (0.94 + rnd() * 0.1)
+    b.add(slab.top, M.shingleRoof, { tint: [k, k, k] })
+    b.add(slab.rest, M.roofDeck, { tint: [0.85, 0.85, 0.85] })
   }
 
-  registerObject(
-    porchRoofGroup,
-    'porch-hip-roof-skirt',
-    'Wraparound Porch Hip Roof',
-    'Roof',
-    'Dark Weathered Cedar Shakes with Hip Ridges & Exposed Rafter Tails',
-    'Overhang Y: 4.0m to 4.7m',
-    '11.8m × 8.6m Perimeter Hip Skirt',
-    'Complete four-sided sloping hip roof protecting the wraparound deck with authentic shake tiles and exposed timber rafter tails.',
-  )
-  roofGroup.add(porchRoofGroup)
+  {
+    const b = new PartBatch()
+    const ey = PORCH_EAVE_Y
+    const wy = PORCH_WALL_Y
+    const ox = PORCH_OUT_X
+    const oz = PORCH_OUT_Z
+    const ix = PORCH_IN_X
+    const iz = PORCH_IN_Z
+    roofPlane(b, [V(-ox, ey, oz), V(ox, ey, oz), V(ix, wy, iz), V(-ix, wy, iz)], PORCH_T)
+    roofPlane(b, [V(ox, ey, -oz), V(-ox, ey, -oz), V(-ix, wy, -iz), V(ix, wy, -iz)], PORCH_T)
+    roofPlane(b, [V(-ox, ey, -oz), V(-ox, ey, oz), V(-ix, wy, iz), V(-ix, wy, -iz)], PORCH_T)
+    roofPlane(b, [V(ox, ey, oz), V(ox, ey, -oz), V(ix, wy, -iz), V(ix, wy, iz)], PORCH_T)
 
-  // ============================================================================
-  // 8. MAIN UPPER STRUCTURE & PROMINENT CENTRAL FRONT GABLE
-  // ============================================================================
-  // Upper floor wall box: width = 8.4, depth = 5.4, height from Y = 4.6 to 6.2
-  const upperWalls = new THREE.Mesh(
-    new THREE.BoxGeometry(8.4, 1.6, 5.4),
-    materials.logWood,
-  )
-  upperWalls.position.set(0, 5.4, 0)
-  mainWallsGroup.add(upperWalls)
+    // hip rolls
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        log(b, V(sx * (ox + 0.03), ey + 0.02, sz * (oz + 0.03)), V(sx * ix, wy + 0.035, sz * iz), 0.06, M.shingleTrim, {
+          capMat: M.shingleTrim,
+          taper: 1,
+          wobble: 0.01,
+          radialSegments: 8,
+          tint: [0.95, 0.95, 0.95],
+        })
+        // hip rafter underneath
+        log(
+          b,
+          V(sx * (ox + 0.12), ey - 0.2, sz * (oz + 0.12)),
+          V(sx * (ix - 0.1), wy - 0.2, sz * (iz - 0.1)),
+          0.075,
+          M.porchPost,
+          {},
+        )
+      }
+    }
+    // fascia
+    const fy = ey - 0.075
+    const ft: Tint = [0.78, 0.78, 0.78]
+    box(b, 2 * ox + 0.08, 0.15, 0.035, F, [0, fy, oz + 0.02], { bevel: 0.006, tint: ft })
+    box(b, 2 * ox + 0.08, 0.15, 0.035, F, [0, fy, -oz - 0.02], { bevel: 0.006, tint: ft })
+    box(b, 0.035, 0.15, 2 * oz + 0.08, F, [-ox - 0.02, fy, 0], { bevel: 0.006, grain: 2, tint: ft })
+    box(b, 0.035, 0.15, 2 * oz + 0.08, F, [ox + 0.02, fy, 0], { bevel: 0.006, grain: 2, tint: ft })
 
-  // Central Front Gable Assembly (The signature architectural feature from Image #1)
-  const frontGableGroup = new THREE.Group()
-  frontGableGroup.position.set(0, 6.2, 1.8) // Protruding forward
-
-  // Triangular Front Wall Background
-  const gableWallShape = new THREE.Shape()
-  gableWallShape.moveTo(-2.5, 0)
-  gableWallShape.lineTo(0, 2.6)
-  gableWallShape.lineTo(2.5, 0)
-  gableWallShape.closePath()
-
-  const gableWallExtrude = new THREE.ExtrudeGeometry(gableWallShape, {
-    depth: 0.25,
-    bevelEnabled: false,
-  })
-  const gableWallMesh = new THREE.Mesh(gableWallExtrude, materials.logWood)
-  gableWallMesh.position.set(0, 0, 0.4)
-  frontGableGroup.add(gableWallMesh)
-
-  // Gable Pitched Roof Wings
-  const gableRoofWingGeo = new THREE.BoxGeometry(3.5, 0.18, 2.2)
-  const gableRoofLeft = new THREE.Mesh(gableRoofWingGeo, materials.shingleRoof)
-  gableRoofLeft.position.set(-1.35, 1.3, 0.5)
-  gableRoofLeft.rotation.z = Math.atan2(2.6, 2.5) // ~46 degrees
-  frontGableGroup.add(gableRoofLeft)
-
-  const gableRoofRight = new THREE.Mesh(gableRoofWingGeo, materials.shingleRoof)
-  gableRoofRight.position.set(1.35, 1.3, 0.5)
-  gableRoofRight.rotation.z = -Math.atan2(2.6, 2.5)
-  frontGableGroup.add(gableRoofRight)
-
-  // Exposed Heavy Timber King Truss (Round debarked logs)
-  const trussLogRadius = 0.16
-  const trussPostGeo = new THREE.CylinderGeometry(trussLogRadius, trussLogRadius, 2.4, 16)
-  const kingPost = new THREE.Mesh(trussPostGeo, materials.porchPost)
-  kingPost.position.set(0, 1.25, 1.5)
-  frontGableGroup.add(kingPost)
-
-  // Horizontal Tie Beam with projecting log ends
-  const tieBeamGeo = new THREE.CylinderGeometry(trussLogRadius, trussLogRadius, 5.2, 16)
-  const tieBeam = new THREE.Mesh(tieBeamGeo, materials.porchPost)
-  tieBeam.rotation.z = Math.PI / 2
-  tieBeam.position.set(0, 0.15, 1.5)
-  frontGableGroup.add(tieBeam)
-
-  // Heavy Round Log A-Frame Barge Rafters flanking the gable
-  const rafterLogRadius = 0.18
-  const rafterLength = 3.6
-  const rafterAngle = Math.atan2(2.6, 2.5)
-
-  const bargeRafterLeft = new THREE.Mesh(
-    new THREE.CylinderGeometry(rafterLogRadius, rafterLogRadius, rafterLength, 16),
-    materials.porchPost,
-  )
-  bargeRafterLeft.position.set(-1.28, 1.28, 1.52)
-  bargeRafterLeft.rotation.z = rafterAngle
-  frontGableGroup.add(bargeRafterLeft)
-
-  const bargeRafterRight = new THREE.Mesh(
-    new THREE.CylinderGeometry(rafterLogRadius, rafterLogRadius, rafterLength, 16),
-    materials.porchPost,
-  )
-  bargeRafterRight.position.set(1.28, 1.28, 1.52)
-  bargeRafterRight.rotation.z = -rafterAngle
-  frontGableGroup.add(bargeRafterRight)
-
-  // Diagonal Struts
-  const strutGeo = new THREE.CylinderGeometry(0.12, 0.12, 1.9, 16)
-  const strutLeft = new THREE.Mesh(strutGeo, materials.porchPost)
-  strutLeft.position.set(-1.1, 0.9, 1.48)
-  strutLeft.rotation.z = 0.55
-  frontGableGroup.add(strutLeft)
-
-  const strutRight = new THREE.Mesh(strutGeo, materials.porchPost)
-  strutRight.position.set(1.1, 0.9, 1.48)
-  strutRight.rotation.z = -0.55
-  frontGableGroup.add(strutRight)
-
-  // Heavy Cantilever Log Beams under upper balcony (Visible in Image #1)
-  const balconyBeamGeo = new THREE.CylinderGeometry(0.18, 0.18, 1.6, 16)
-  const balcBeamL = new THREE.Mesh(balconyBeamGeo, materials.porchPost)
-  balcBeamL.rotation.x = Math.PI / 2
-  balcBeamL.position.set(-1.6, -0.2, 0.9)
-  frontGableGroup.add(balcBeamL)
-
-  const balcBeamR = new THREE.Mesh(balconyBeamGeo, materials.porchPost)
-  balcBeamR.rotation.x = Math.PI / 2
-  balcBeamR.position.set(1.6, -0.2, 0.9)
-  frontGableGroup.add(balcBeamR)
-
-  // Upper Balcony Platform
-  const balconyPlatform = new THREE.Mesh(
-    new THREE.BoxGeometry(4.6, 0.14, 1.4),
-    materials.porchDeck,
-  )
-  balconyPlatform.position.set(0, -0.05, 0.9)
-  frontGableGroup.add(balconyPlatform)
-
-  // Upper Balcony Balustrade
-  const balconyRailTop = new THREE.Mesh(
-    new THREE.BoxGeometry(4.6, 0.1, 0.12),
-    materials.railingWood,
-  )
-  balconyRailTop.position.set(0, 0.65, 1.55)
-  frontGableGroup.add(balconyRailTop)
-
-  const balconyRailBottom = new THREE.Mesh(
-    new THREE.BoxGeometry(4.6, 0.08, 0.1),
-    materials.railingWood,
-  )
-  balconyRailBottom.position.set(0, 0.08, 1.55)
-  frontGableGroup.add(balconyRailBottom)
-
-  for (let b = -2.0; b <= 2.0; b += 0.25) {
-    const bMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.04, 0.04, 0.5, 8),
-      materials.railingWood,
+    // log rafters, tails exposed under the eave
+    const rafterY = (run: number): number => ey + run * PORCH_M - PORCH_T * 1.12 - 0.075
+    for (let x = -5.55; x <= 5.56; x += 0.74) {
+      const zStart = Math.max(WZ + 0.12, Math.abs(x) - 1.6 + 0.1)
+      if (oz - zStart < 0.35) continue
+      for (const sz of [-1, 1]) {
+        log(
+          b,
+          V(x, rafterY(oz - zStart), sz * zStart),
+          V(x, rafterY(-0.14), sz * (oz + 0.14)),
+          0.062,
+          M.porchPost,
+          { capStart: false, taper: 0.92, radialSegments: 8 },
+        )
+      }
+    }
+    for (let z = -3.7; z <= 3.71; z += 0.74) {
+      const xStart = Math.max(WX + 0.12, Math.abs(z) + 1.6 + 0.1)
+      if (ox - xStart < 0.35) continue
+      for (const sx of [-1, 1]) {
+        log(
+          b,
+          V(sx * xStart, rafterY(ox - xStart), z),
+          V(sx * (ox + 0.14), rafterY(-0.14), z),
+          0.062,
+          M.porchPost,
+          { capStart: false, taper: 0.92, radialSegments: 8 },
+        )
+      }
+    }
+    const porchRoof = b.build('PorchRoof')
+    registerObject(
+      porchRoof,
+      'porch-hip-roof-skirt',
+      'Wraparound Porch Hip Roof',
+      'Roof',
+      'Weathered cedar shakes on log rafters',
+      `Eave Y: ${ey.toFixed(1)}m, wall Y: ${wy.toFixed(2)}m`,
+      '11.9m × 8.7m hip skirt',
+      'Four-sided hip roof over the wraparound deck: shake-covered planes, hip rolls, fascia and exposed log rafter tails.',
     )
-    bMesh.position.set(b, 0.36, 1.55)
-    frontGableGroup.add(bMesh)
+    roofGroup.add(porchRoof)
   }
 
-  // Upper Triangular Glazed Window Wall
-  const upperGlassGeo = new THREE.BufferGeometry()
-  const upperGlassVertices = new Float32Array([
-    -1.8, 0.1, 0.5,
-     1.8, 0.1, 0.5,
-     0,   2.1, 0.5,
-  ])
-  upperGlassGeo.setAttribute('position', new THREE.BufferAttribute(upperGlassVertices, 3))
-  upperGlassGeo.computeVertexNormals()
-  const upperGlassMesh = new THREE.Mesh(upperGlassGeo, materials.glass)
-  frontGableGroup.add(upperGlassMesh)
-
-  registerObject(
-    frontGableGroup,
-    'central-front-gable',
-    'Upper Front Timber Gable & Balcony',
-    'Roof',
-    'Exposed Round Log King Truss, Glazing, & Balustrade',
-    'Upper Facade Center (Y: 6.2m to 8.8m)',
-    '5.2m Span × 2.6m Peak',
-    'Signature architectural focal point with exposed king post truss, diagonal struts, upper loft balcony, and glazed gable window.',
-  )
-  roofGroup.add(frontGableGroup)
-
   // ============================================================================
-  // 9. MAIN ROOF ASSEMBLY
+  // 8. FRONT TRUSS GABLE & LOFT BALCONY
   // ============================================================================
-  // Main transverse pitched gable roof (Ridge at Y = 8.1, running along X from -5.4 to 5.4)
-  const mainRoofGroup = new THREE.Group()
-  mainRoofGroup.position.set(0, 6.2, 0)
+  const GABLE_M = 0.94
+  const GABLE_HALF = 2.75
+  const GABLE_FRONT_Z = 3.75
+  const GABLE_WALL_Z = 2.0
+  const GABLE_TV = ROOF_T * Math.sqrt(1 + GABLE_M * GABLE_M)
+  const gableY = (dx: number): number => RIDGE_Y - GABLE_M * Math.abs(dx)
+  const valleyZ = (dx: number): number => (Math.abs(dx) * GABLE_M) / ROOF_M
+  const BALCONY_Y = 6.1
+  {
+    const b = new PartBatch()
+    // roof planes, cut along the valleys where they meet the main roof
+    for (const s of [-1, 1]) {
+      roofPlane(
+        b,
+        [
+          V(0, RIDGE_Y, 0),
+          V(0, RIDGE_Y, GABLE_FRONT_Z),
+          V(s * GABLE_HALF, gableY(GABLE_HALF), GABLE_FRONT_Z),
+          V(s * GABLE_HALF, gableY(GABLE_HALF), valleyZ(GABLE_HALF)),
+        ],
+        ROOF_T,
+      )
+      // rake fascia
+      board(
+        b,
+        V(s * (GABLE_HALF + 0.02), gableY(GABLE_HALF) - 0.1, GABLE_FRONT_Z + 0.02),
+        V(0, RIDGE_Y - 0.1, GABLE_FRONT_Z + 0.02),
+        0.2,
+        0.04,
+        F,
+        { bevel: 0.006, tint: [0.78, 0.78, 0.78] },
+      )
+    }
+    log(b, V(0, RIDGE_Y + 0.04, 0.1), V(0, RIDGE_Y + 0.04, GABLE_FRONT_Z + 0.04), 0.07, M.shingleTrim, {
+      capMat: M.shingleTrim,
+      taper: 1,
+      wobble: 0.01,
+      radialSegments: 8,
+      tint: [0.95, 0.95, 0.95],
+    })
 
-  const mainRoofWingGeo = new THREE.BoxGeometry(10.8, 0.22, 3.8)
+    // king-post log truss in the gable face
+    const TRUSS_Z = 3.46
+    const TIE_Y = 6.0
+    const rafterDrop = GABLE_TV + 0.16 / Math.cos(Math.atan(GABLE_M)) + 0.02
+    const rafterY = (dx: number): number => gableY(dx) - rafterDrop
+    log(b, V(-2.3, TIE_Y, TRUSS_Z), V(2.3, TIE_Y, TRUSS_Z), 0.17, M.porchPost, { taper: 0.97 })
+    for (const s of [-1, 1]) {
+      log(b, V(s * 2.66, rafterY(2.66), TRUSS_Z + 0.02), V(s * 0.05, rafterY(0.05), TRUSS_Z + 0.02), 0.15, M.porchPost, {
+        capEnd: false,
+        taper: 0.95,
+      })
+      // diagonal struts
+      log(b, V(s * 0.12, TIE_Y + 0.2, TRUSS_Z - 0.02), V(s * 1.12, rafterY(1.12) - 0.05, TRUSS_Z - 0.02), 0.1, M.porchPost, {
+        capStart: false,
+        capEnd: false,
+      })
+      // purlins poking through the truss
+      for (const dx of [0.95, 1.9]) {
+        const y = gableY(dx) - GABLE_TV - 0.14
+        log(b, V(s * dx, y, GABLE_WALL_Z - 0.1), V(s * dx, y, GABLE_FRONT_Z - 0.03), 0.12, M.porchPost, {
+          capStart: false,
+        })
+      }
+    }
+    log(b, V(0, TIE_Y - 0.05, TRUSS_Z), V(0, rafterY(0) + 0.05, TRUSS_Z), 0.14, M.porchPost, {
+      capStart: false,
+      capEnd: false,
+      taper: 0.94,
+    })
+    log(b, V(0, RIDGE_Y - GABLE_TV - 0.17, GABLE_WALL_Z - 0.1), V(0, RIDGE_Y - GABLE_TV - 0.17, GABLE_FRONT_Z - 0.03), 0.15, M.porchPost, {
+      capStart: false,
+    })
 
-  // Front Slope (slopes down toward positive Z)
-  const frontSlope = new THREE.Mesh(mainRoofWingGeo, materials.shingleRoof)
-  frontSlope.position.set(0, 1.0, 1.5)
-  frontSlope.rotation.x = 0.72 // ~41 degree pitch
-  mainRoofGroup.add(frontSlope)
+    // loft balcony: cantilevered log beams, deck boards, log balustrade
+    for (const x of [-1.7, -0.6, 0.6, 1.7]) {
+      log(b, V(x, BALCONY_Y - 0.2, WZ - 0.2), V(x, BALCONY_Y - 0.2, TRUSS_Z + 0.26), 0.12, M.porchPost, { capStart: false })
+    }
+    box(b, 4.5, 0.07, TRUSS_Z - GABLE_WALL_Z + 0.12, M.porchDeck, [0, BALCONY_Y - 0.035, (TRUSS_Z + GABLE_WALL_Z) / 2 + 0.04], {
+      bevel: 0.006,
+      tileU: T.plankU,
+      tileV: T.plankV,
+      tint: [0.95, 0.95, 0.95],
+    })
+    const railZ = TRUSS_Z - 0.2
+    const railTop = BALCONY_Y + 0.8
+    const railBot = BALCONY_Y + 0.14
+    for (const s of [-1, 1]) {
+      const xa = s * 0.16
+      const xb = s * 1.42
+      log(b, V(xa, railTop, railZ), V(xb, railTop, railZ), 0.05, M.railingWood, { capStart: false, capEnd: false, radialSegments: 9 })
+      log(b, V(xa, railBot, railZ), V(xb, railBot, railZ), 0.042, M.railingWood, { capStart: false, capEnd: false, radialSegments: 8 })
+      log(b, V(xb + s * 0.03, BALCONY_Y, railZ), V(xb + s * 0.03, railTop + 0.12, railZ), 0.075, M.porchPost, { capStart: false })
+      for (let i = 1; i <= 8; i++) {
+        const x = xa + ((xb - xa) * i) / 9
+        log(b, V(x, railBot, railZ), V(x, railTop, railZ), 0.024, M.railingWood, {
+          capStart: false,
+          capEnd: false,
+          radialSegments: 6,
+          spread: 0.8,
+        })
+      }
+    }
 
-  // Rear Slope (slopes down toward negative Z)
-  const rearSlope = new THREE.Mesh(mainRoofWingGeo, materials.shingleRoof)
-  rearSlope.position.set(0, 1.0, -1.5)
-  rearSlope.rotation.x = -0.72
-  mainRoofGroup.add(rearSlope)
+    // glazed gable wall behind the balcony
+    const gz = GABLE_WALL_Z
+    const wallY = (dx: number): number => gableY(dx) - GABLE_TV - 0.02
+    const baseY = BALCONY_Y
+    const halfBase = (RIDGE_Y - GABLE_TV - 0.02 - baseY) / GABLE_M
+    const tri = (z: number, inset: number): THREE.BufferGeometry => {
+      const hb = halfBase - inset
+      const top = wallY(0) - inset
+      const g = new THREE.BufferGeometry()
+      g.setAttribute('position', new THREE.Float32BufferAttribute([-hb, baseY, z, hb, baseY, z, 0, top, z], 3))
+      g.setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1], 3))
+      g.setAttribute('uv', new THREE.Float32BufferAttribute([0.05, 0.1, 0.95, 0.1, 0.5, 0.95], 2))
+      return g
+    }
+    b.add(tri(gz, 0.05), M.glass)
+    b.add(tri(gz - 0.38, -0.2), M.interiorBackdrop)
+    box(b, halfBase * 2, 0.12, 0.12, F, [0, baseY + 0.06, gz], { bevel: 0.01, tint: frameTint() })
+    for (const dx of [-1.5, -0.75, 0, 0.75, 1.5]) {
+      const top = wallY(dx)
+      if (top - baseY < 0.3) continue
+      box(b, dx === 0 ? 0.12 : 0.09, top - baseY, 0.1, F, [dx, (top + baseY) / 2, gz], {
+        grain: 1,
+        bevel: 0.01,
+        tint: frameTint(),
+      })
+    }
+    const transomY = baseY + 1.05
+    const transomHalf = (RIDGE_Y - GABLE_TV - 0.02 - transomY) / GABLE_M
+    box(b, transomHalf * 2, 0.09, 0.1, F, [0, transomY, gz], { bevel: 0.01, tint: frameTint() })
+    for (const s of [-1, 1]) {
+      board(b, V(s * halfBase, baseY, gz), V(0, wallY(0), gz), 0.12, 0.12, F, { bevel: 0.01, tint: frameTint() })
+    }
 
-  // Ridge Board / Ridge Cap Line
-  const ridgeCap = new THREE.Mesh(
-    new THREE.BoxGeometry(10.9, 0.15, 0.3),
-    materials.shingleTrim,
-  )
-  ridgeCap.position.set(0, 2.28, 0)
-  mainRoofGroup.add(ridgeCap)
-
-  // Left & Right Gable End Walls
-  const sideGableShape = new THREE.Shape()
-  sideGableShape.moveTo(-2.7, 0)
-  sideGableShape.lineTo(0, 2.2)
-  sideGableShape.lineTo(2.7, 0)
-  sideGableShape.closePath()
-
-  const sideGableExtrude = new THREE.ExtrudeGeometry(sideGableShape, {
-    depth: 0.2,
-    bevelEnabled: false,
-  })
-
-  const leftGableEnd = new THREE.Mesh(sideGableExtrude, materials.logWood)
-  leftGableEnd.position.set(-5.2, 0, 0)
-  leftGableEnd.rotation.y = Math.PI / 2
-  mainRoofGroup.add(leftGableEnd)
-
-  const rightGableEnd = new THREE.Mesh(sideGableExtrude, materials.logWood)
-  rightGableEnd.position.set(5.2, 0, 0)
-  rightGableEnd.rotation.y = -Math.PI / 2
-  mainRoofGroup.add(rightGableEnd)
-
-  // Exposed heavy round timber purlin logs extending past gable ends (Visible in Images #3 & #4)
-  const purlinRadius = 0.12
-  const purlinPositions = [
-    { y: 1.8, z: 0.7 },
-    { y: 1.8, z: -0.7 },
-    { y: 1.0, z: 1.6 },
-    { y: 1.0, z: -1.6 },
-  ]
-  purlinPositions.forEach((pos) => {
-    // Left purlin extension
-    const purlinL = new THREE.Mesh(
-      new THREE.CylinderGeometry(purlinRadius, purlinRadius, 0.7, 12),
-      materials.porchPost,
+    const gable = b.build('FrontGable')
+    registerObject(
+      gable,
+      'central-front-gable',
+      'Upper Front Timber Gable & Balcony',
+      'Roof',
+      'Round-log king-post truss, glazed gable wall, log balustrade',
+      `Upper facade center (Y: ${BALCONY_Y.toFixed(1)}m to ${RIDGE_Y.toFixed(2)}m)`,
+      `${(GABLE_HALF * 2).toFixed(1)}m span × ${(RIDGE_Y - BALCONY_Y).toFixed(2)}m rise`,
+      'Front cross gable with an exposed king-post log truss, purlin ends, a cantilevered loft balcony and a glazed gable wall.',
     )
-    purlinL.rotation.z = Math.PI / 2
-    purlinL.position.set(-5.45, pos.y, pos.z)
-    mainRoofGroup.add(purlinL)
+    roofGroup.add(gable)
+    lightAnchors.windows.push(V(0, BALCONY_Y + 1.0, GABLE_WALL_Z + 0.8))
+  }
 
-    // Right purlin extension
-    const purlinR = new THREE.Mesh(
-      new THREE.CylinderGeometry(purlinRadius, purlinRadius, 0.7, 12),
-      materials.porchPost,
+  // ============================================================================
+  // 9. MAIN ROOF
+  // ============================================================================
+  {
+    const b = new PartBatch()
+    const hx = ROOF_HALF_X
+    // rear slope (dormers intersect it)
+    roofPlane(b, [V(-hx, RIDGE_Y, 0), V(hx, RIDGE_Y, 0), V(hx, EAVE_Y, -EAVE_Z), V(-hx, EAVE_Y, -EAVE_Z)], ROOF_T)
+    // front slope in two pieces, cut along the valleys of the front gable
+    const vx = (EAVE_Z * ROOF_M) / GABLE_M
+    for (const s of [-1, 1]) {
+      roofPlane(b, [V(0, RIDGE_Y, 0), V(s * hx, RIDGE_Y, 0), V(s * hx, EAVE_Y, EAVE_Z), V(s * vx, EAVE_Y, EAVE_Z)], ROOF_T)
+    }
+    // ridge roll
+    log(b, V(-hx - 0.04, RIDGE_Y + 0.04, 0), V(hx + 0.04, RIDGE_Y + 0.04, 0), 0.075, M.shingleTrim, {
+      capMat: M.shingleTrim,
+      taper: 1,
+      wobble: 0.01,
+      radialSegments: 8,
+      tint: [0.95, 0.95, 0.95],
+    })
+    // rake boards and eave fascia
+    const ft: Tint = [0.78, 0.78, 0.78]
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        board(
+          b,
+          V(sx * (hx + 0.02), EAVE_Y - 0.1, sz * (EAVE_Z + 0.02)),
+          V(sx * (hx + 0.02), RIDGE_Y - 0.1, 0),
+          0.2,
+          0.04,
+          F,
+          { bevel: 0.006, tint: ft },
+        )
+      }
+    }
+    box(b, 2 * hx + 0.08, 0.16, 0.035, F, [0, EAVE_Y - 0.13, -EAVE_Z - 0.02], { bevel: 0.006, tint: ft })
+    for (const s of [-1, 1]) {
+      const x0 = s * vx
+      const x1 = s * (hx + 0.04)
+      box(b, Math.abs(x1 - x0), 0.16, 0.035, F, [(x0 + x1) / 2, EAVE_Y - 0.13, EAVE_Z + 0.02], { bevel: 0.006, tint: ft })
+    }
+    // chimney flashing
+    box(b, 1.16, 0.05, 1.3, M.metalFlue, [-3.2, mainRoofY(0.5) - 0.005, -0.5], {
+      rot: [-Math.atan(ROOF_M), 0, 0],
+      bevel: 0.004,
+      tileU: 0.8,
+      tileV: 0.8,
+      tint: [0.75, 0.75, 0.75],
+    })
+    const mainRoof = b.build('MainRoof')
+    registerObject(
+      mainRoof,
+      'main-roof-structure',
+      'Main Pitched Gable Roof',
+      'Roof',
+      'Weathered cedar shakes, timber fascia and ridge roll',
+      `Ridge Y: ${RIDGE_Y.toFixed(2)}m`,
+      `${(hx * 2).toFixed(1)}m × ${(EAVE_Z * 2).toFixed(1)}m`,
+      'Transverse gable roof with a real slab thickness, rake boards, eave fascia and a ridge roll; purlin ends project at the log gables.',
     )
-    purlinR.rotation.z = Math.PI / 2
-    purlinR.position.set(5.45, pos.y, pos.z)
-    mainRoofGroup.add(purlinR)
+    roofGroup.add(mainRoof)
+  }
+
+  // ============================================================================
+  // 10. REAR ROOF DORMERS
+  // ============================================================================
+  interface DormerConfig {
+    x: number
+    halfW: number
+    eaveY: number
+    peakY: number
+    zFace: number
+    win: [number, number]
+    id: string
+    name: string
+    posDesc: string
+    dimDesc: string
+    description: string
+    kingPost: boolean
+  }
+
+  const buildDormer = (c: DormerConfig): void => {
+    const b = new PartBatch()
+    const dm = (c.peakY - c.eaveY) / c.halfW
+    const dtv = 0.1 * Math.sqrt(1 + dm * dm)
+    const sideOver = 0.28
+    const zFront = c.zFace - 0.34
+    const baseY = mainRoofY(c.zFace) - 0.05
+    const dy = (dx: number): number => c.peakY - dm * Math.abs(dx) + dm * 0.06
+    const zBack = (y: number): number => -(RIDGE_Y - y) / ROOF_M
+    const dxMax = c.halfW + sideOver
+    for (const s of [-1, 1]) {
+      roofPlane(
+        b,
+        [
+          V(c.x, dy(0), zBack(dy(0)) + 0.1),
+          V(c.x, dy(0), zFront),
+          V(c.x + s * dxMax, dy(dxMax), zFront),
+          V(c.x + s * dxMax, dy(dxMax), zBack(dy(dxMax)) + 0.1),
+        ],
+        0.1,
+      )
+      // cheek wall
+      const cheek = createSlab(
+        [
+          V(c.x + s * c.halfW, baseY, c.zFace),
+          V(c.x + s * c.halfW, c.eaveY + 0.05, c.zFace),
+          V(c.x + s * c.halfW, c.eaveY + 0.05, zBack(c.eaveY + 0.05) + 0.05),
+        ],
+        0.1,
+        T.woodU,
+        T.woodV,
+        V(s, 0, 0),
+      )
+      b.add(cheek.top, M.logWood, { tint: [0.82, 0.8, 0.78] })
+      b.add(cheek.rest, M.logWood, { tint: [0.82, 0.8, 0.78] })
+      // rake fascia + barge log
+      board(
+        b,
+        V(c.x + s * (dxMax + 0.02), dy(dxMax) - 0.08, zFront - 0.02),
+        V(c.x, dy(0) - 0.08, zFront - 0.02),
+        0.15,
+        0.035,
+        F,
+        { bevel: 0.006, tint: [0.78, 0.78, 0.78] },
+      )
+      const drop = dtv + 0.1 / Math.cos(Math.atan(dm)) + 0.03
+      log(
+        b,
+        V(c.x + s * (c.halfW + 0.2), dy(c.halfW + 0.2) - drop, c.zFace - 0.14),
+        V(c.x + s * 0.03, dy(0.03) - drop, c.zFace - 0.14),
+        0.09,
+        M.porchPost,
+        { capEnd: false },
+      )
+      // corner post
+      log(b, V(c.x + s * (c.halfW - 0.02), baseY - 0.1, c.zFace - 0.06), V(c.x + s * (c.halfW - 0.02), c.eaveY, c.zFace - 0.06), 0.1, M.porchPost, {
+        capStart: false,
+        capEnd: false,
+      })
+    }
+    log(b, V(c.x, dy(0) + 0.035, zBack(dy(0)) + 0.2), V(c.x, dy(0) + 0.035, zFront - 0.04), 0.06, M.shingleTrim, {
+      capMat: M.shingleTrim,
+      taper: 1,
+      wobble: 0.01,
+      radialSegments: 8,
+      tint: [0.95, 0.95, 0.95],
+    })
+    // face wall: stacked short logs up to the eave, plank gable above
+    const faceWinY = (baseY + c.eaveY) / 2 + 0.1
+    for (let y = baseY + 0.1; y < c.eaveY - 0.05; y += 0.2) {
+      const tint = woodTint(rnd)
+      const besideWindow = Math.abs(y - faceWinY) < c.win[1] / 2 + 0.12
+      if (!besideWindow) {
+        // full-width log above / below the window opening
+        log(b, V(c.x - c.halfW + 0.05, y, c.zFace), V(c.x + c.halfW - 0.05, y, c.zFace), 0.105, M.logWood, { capStart: false, capEnd: false, tint })
+        continue
+      }
+      for (const s of [-1, 1]) {
+        const x0 = c.x + s * (c.win[0] / 2 + 0.03)
+        const x1 = c.x + s * (c.halfW - 0.05)
+        if (Math.abs(x1 - x0) > 0.1) {
+          log(b, V(x0, y, c.zFace), V(x1, y, c.zFace), 0.105, M.logWood, { capStart: false, capEnd: false, tint })
+        }
+      }
+    }
+    box(b, c.halfW * 2, c.eaveY - baseY + 0.1, 0.1, M.chinking, [c.x, (c.eaveY + baseY) / 2, c.zFace + 0.06], {
+      bevel: 0,
+      tint: [0.8, 0.8, 0.8],
+    })
+    const gableSlab = createSlab(
+      [V(c.x - c.halfW, c.eaveY, c.zFace), V(c.x + c.halfW, c.eaveY, c.zFace), V(c.x, c.peakY - 0.03, c.zFace)],
+      0.1,
+      T.woodU,
+      T.woodV,
+      V(0, 0, -1),
+    )
+    b.add(gableSlab.top, M.roofDeck, { tint: [0.95, 0.9, 0.85] })
+    b.add(gableSlab.rest, M.roofDeck, { tint: [0.95, 0.9, 0.85] })
+    // tie log with projecting ends, optional king post
+    log(b, V(c.x - c.halfW - 0.22, c.eaveY + 0.02, c.zFace - 0.12), V(c.x + c.halfW + 0.22, c.eaveY + 0.02, c.zFace - 0.12), 0.1, M.porchPost, {})
+    if (c.kingPost) {
+      log(b, V(c.x, c.eaveY + 0.05, c.zFace - 0.13), V(c.x, c.peakY - 0.2, c.zFace - 0.13), 0.08, M.porchPost, {
+        capStart: false,
+        capEnd: false,
+      })
+    }
+    const dormer = b.build(`Dormer_${c.id}`)
+    registerObject(dormer, c.id, c.name, 'Dormers', 'Log-framed gabled dormer, shake roof', c.posDesc, c.dimDesc, c.description)
+    dormersGroup.add(dormer)
+    createWindow(c.win[0], c.win[1], c.x, faceWinY, c.zFace + 0.12, Math.PI, `${c.id}-window`, `${c.name} Window`, c.posDesc, dormer)
+  }
+
+  buildDormer({
+    x: 1.8,
+    halfW: 1.2,
+    eaveY: 7.15,
+    peakY: 8.2,
+    zFace: -2.72,
+    win: [1.1, 0.82],
+    id: 'dormer-rear-large',
+    name: 'Main Rear Timber Dormer',
+    posDesc: 'Rear slope right (X: 1.8m)',
+    dimDesc: '2.4m wide × 2.1m high gabled dormer',
+    description: 'Large rear gabled dormer with log corner posts, tie log, king post and a divided-light window lighting the loft.',
+    kingPost: true,
+  })
+  buildDormer({
+    x: -1.9,
+    halfW: 0.8,
+    eaveY: 6.95,
+    peakY: 7.7,
+    zFace: -2.72,
+    win: [0.7, 0.6],
+    id: 'dormer-rear-small',
+    name: 'Secondary Rear Dormer',
+    posDesc: 'Rear slope left (X: -1.9m)',
+    dimDesc: '1.6m wide × 1.6m high gabled dormer',
+    description: 'Smaller gabled dormer on the left of the rear slope.',
+    kingPost: false,
   })
 
-  registerObject(
-    mainRoofGroup,
-    'main-roof-structure',
-    'Main Pitched Gable Roof',
-    'Roof',
-    'Charcoal Weathered Slate Shakes & Heavy Timber Purlins',
-    'Peak Y: 8.4m Ridge',
-    '10.8m Span × 6.8m Width',
-    'Substantial transverse steep-pitched gable roof system with exposed overhangs, heavy timber fascia, weathered dark shakes, and protruding purlins.',
-  )
-  roofGroup.add(mainRoofGroup)
+  // ============================================================================
+  // 11. STONE CHIMNEY
+  // ============================================================================
+  {
+    const b = new PartBatch()
+    const cx = -3.2
+    const cz = -0.5
+    const top = 9.5
+    stoneShaft(b, cx, cz, 0.02, top, 0.98, 0.98, 0.21)
+    box(b, 1.2, 0.14, 1.2, M.stoneCap, [cx, top + 0.07, cz], { bevel: 0.025, segments: 2, tileU: T.stone, tileV: T.stone, tint: [0.92, 0.92, 0.92] })
+    box(b, 1.04, 0.1, 1.04, M.stoneCap, [cx, top + 0.19, cz], { bevel: 0.03, segments: 2, tileU: T.stone, tileV: T.stone, tint: [0.85, 0.85, 0.85] })
+    // clay flue liner
+    b.add(new THREE.CylinderGeometry(0.2, 0.22, 0.22, 16, 1, true), M.stoneCap, {
+      position: [cx, top + 0.35, cz],
+      tint: [0.75, 0.52, 0.4],
+    })
+    // metal cowl on four legs
+    for (const [lx, lz] of [
+      [-0.36, 0.36],
+      [0.36, 0.36],
+      [-0.36, -0.36],
+      [0.36, -0.36],
+    ]) {
+      b.add(new THREE.CylinderGeometry(0.016, 0.016, 0.3, 6), M.metalFlue, { position: [cx + lx, top + 0.39, cz + lz] })
+    }
+    box(b, 0.92, 0.03, 0.92, M.metalFlue, [cx, top + 0.55, cz], { bevel: 0.006, tileU: 0.8, tileV: 0.8, tint: [1, 1, 1] })
+    const hood = new THREE.ConeGeometry(0.66, 0.16, 4)
+    b.add(hood, M.metalFlue, { position: [cx, top + 0.645, cz], rotation: [0, Math.PI / 4, 0] })
+    const chimney = b.build('StoneChimney')
+    registerObject(
+      chimney,
+      'stone-chimney-shaft',
+      'Stacked Stone Fireplace Chimney',
+      'Chimney',
+      'Fieldstone masonry, cast crown, clay flue, steel rain cap',
+      `X: ${cx.toFixed(1)}m, Z: ${cz.toFixed(1)}m`,
+      `1.0m × 1.0m × ${D.chimneyTop.toFixed(1)}m tall`,
+      'Fieldstone chimney rising from grade through the rear roof slope, built from individually laid stones with a cast crown and a steel rain cap.',
+    )
+    chimneyGroup.add(chimney)
+  }
 
   // ============================================================================
-  // 10. REAR ROOF DORMERS (MATCHING IMAGES #2, #4, #5)
+  // ASSEMBLY
   // ============================================================================
-  // 10A. Main Large Right-Center Dormer (Image #2 right, Image #5 top-right)
-  const mainDormer = new THREE.Group()
-  mainDormer.position.set(1.8, 6.7, -1.8)
-
-  const mainDormerWalls = new THREE.Mesh(
-    new THREE.BoxGeometry(2.4, 1.4, 1.8),
-    materials.logWood,
-  )
-  mainDormerWalls.position.y = 0.5
-  mainDormer.add(mainDormerWalls)
-
-  const mainDormerRoofGeo = new THREE.BoxGeometry(2.8, 0.16, 2.0)
-  const dRoofL = new THREE.Mesh(mainDormerRoofGeo, materials.shingleRoof)
-  dRoofL.position.set(-0.7, 1.6, 0)
-  dRoofL.rotation.z = 0.65
-  mainDormer.add(dRoofL)
-
-  const dRoofR = new THREE.Mesh(mainDormerRoofGeo, materials.shingleRoof)
-  dRoofR.position.set(0.7, 1.6, 0)
-  dRoofR.rotation.z = -0.65
-  mainDormer.add(dRoofR)
-
-  // Dormer Window
-  const dormerWin = new THREE.Mesh(
-    new THREE.BoxGeometry(1.4, 0.9, 0.1),
-    materials.windowFrame,
-  )
-  dormerWin.position.set(0, 0.6, -0.92)
-  mainDormer.add(dormerWin)
-
-  const dormerGlass = new THREE.Mesh(
-    new THREE.BoxGeometry(1.2, 0.7, 0.04),
-    materials.glass,
-  )
-  dormerGlass.position.set(0, 0.6, -0.95)
-  mainDormer.add(dormerGlass)
-
-  registerObject(
-    mainDormer,
-    'dormer-rear-large',
-    'Main Rear Timber Dormer',
-    'Dormers',
-    'Gabled Timber Dormer with 4-Pane Window',
-    'Rear Slope Right (X: 1.8m, Y: 6.7m)',
-    '2.6m Wide × 1.9m High Gabled Dormer',
-    'Prominent rear roof dormer featuring timber framing, dark shingles, and divided light window providing natural light to the upper loft.',
-  )
-  dormersGroup.add(mainDormer)
-
-  // 10B. Secondary Smaller Left Dormer (Image #2 left, Image #5)
-  const smallDormer = new THREE.Group()
-  smallDormer.position.set(-1.8, 6.6, -1.8)
-
-  const smallDormerWalls = new THREE.Mesh(
-    new THREE.BoxGeometry(1.5, 1.1, 1.4),
-    materials.logWood,
-  )
-  smallDormerWalls.position.y = 0.4
-  smallDormer.add(smallDormerWalls)
-
-  const smallRoofGeo = new THREE.BoxGeometry(1.8, 0.14, 1.6)
-  const sRoofL = new THREE.Mesh(smallRoofGeo, materials.shingleRoof)
-  sRoofL.position.set(-0.5, 1.2, 0)
-  sRoofL.rotation.z = 0.65
-  smallDormer.add(sRoofL)
-
-  const sRoofR = new THREE.Mesh(smallRoofGeo, materials.shingleRoof)
-  sRoofR.position.set(0.5, 1.2, 0)
-  sRoofR.rotation.z = -0.65
-  smallDormer.add(sRoofR)
-
-  const smallWin = new THREE.Mesh(
-    new THREE.BoxGeometry(0.75, 0.65, 0.08),
-    materials.windowFrame,
-  )
-  smallWin.position.set(0, 0.4, -0.72)
-  smallDormer.add(smallWin)
-
-  registerObject(
-    smallDormer,
-    'dormer-rear-small',
-    'Secondary Rear Dormer',
-    'Dormers',
-    'Triangular Pitched Timber Dormer',
-    'Rear Slope Left (X: -1.8m, Y: 6.6m)',
-    '1.5m Wide × 1.3m High Dormer',
-    'Smaller gabled roof dormer on the left rear slope matching the multi-view architectural reference.',
-  )
-  dormersGroup.add(smallDormer)
-
-  // ============================================================================
-  // 11. STONE CHIMNEY & CAP (MATCHING IMAGES #1, #2, #3, #4, #5)
-  // ============================================================================
-  // Located on the left side (X = -3.2, Z = -0.5), rising to Y = 9.8 (highest point of the house)
-  const chimneyGroupInternal = new THREE.Group()
-  chimneyGroupInternal.position.set(-3.2, 5.0, -0.5)
-
-  // Main Masonry Chimney Shaft
-  const chimneyShaft = new THREE.Mesh(
-    new THREE.BoxGeometry(1.0, 9.6, 1.0),
-    materials.stoneMasonry,
-  )
-  chimneyGroupInternal.add(chimneyShaft)
-
-  // Corbelled Stone Upper Ledge
-  const chimneyLedge = new THREE.Mesh(
-    new THREE.BoxGeometry(1.2, 0.16, 1.2),
-    materials.stoneCap,
-  )
-  chimneyLedge.position.y = 4.7
-  chimneyGroupInternal.add(chimneyLedge)
-
-  // Stone Top Cap
-  const chimneyCap = new THREE.Mesh(
-    new THREE.BoxGeometry(1.15, 0.12, 1.15),
-    materials.stoneCap,
-  )
-  chimneyCap.position.y = 4.95
-  chimneyGroupInternal.add(chimneyCap)
-
-  // Dual Terracotta Chimney Flue Liner Pots (Authentic architectural masonry feature)
-  const fluePotGeo = new THREE.CylinderGeometry(0.16, 0.18, 0.35, 16)
-  const fluePot1 = new THREE.Mesh(fluePotGeo, materials.stoneCap)
-  fluePot1.position.set(-0.16, 5.15, 0)
-  chimneyGroupInternal.add(fluePot1)
-
-  const fluePot2 = new THREE.Mesh(fluePotGeo, materials.stoneCap)
-  fluePot2.position.set(0.16, 5.15, 0)
-  chimneyGroupInternal.add(fluePot2)
-
-  // Metal Rain Cowl / Spark Arrestor with 4 corner legs & peaked rain cap (Visible in Images #1, #2, #5)
-  const legGeo = new THREE.CylinderGeometry(0.025, 0.025, 0.48, 8)
-  const legPositions: [number, number][] = [
-    [-0.34, 0.34],
-    [0.34, 0.34],
-    [-0.34, -0.34],
-    [0.34, -0.34],
-  ]
-  legPositions.forEach(([lx, lz]) => {
-    const leg = new THREE.Mesh(legGeo, materials.metalFlue)
-    leg.position.set(lx, 5.25, lz)
-    chimneyGroupInternal.add(leg)
-  })
-
-  // Metal Arched Rain Hood / Cap
-  const rainHood = new THREE.Mesh(
-    new THREE.BoxGeometry(0.92, 0.06, 0.92),
-    materials.metalFlue,
-  )
-  rainHood.position.set(0, 5.5, 0)
-  chimneyGroupInternal.add(rainHood)
-
-  // Central Flue Pot Under Hood
-  const flueMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.24, 0.25, 0.28, 16),
-    materials.metalFlue,
-  )
-  flueMesh.position.set(0, 5.14, 0)
-  chimneyGroupInternal.add(flueMesh)
-
-  registerObject(
-    chimneyGroupInternal,
-    'stone-chimney-shaft',
-    'Stacked Stone Fireplace Chimney',
-    'Chimney',
-    'Natural Fieldstone Masonry with Metal Spark Flue',
-    'Left Roof Slope (X: -3.2m, Z: -0.5m, Height: 9.8m)',
-    '1.0m × 1.0m × 9.8m Tall Stone Shaft',
-    'Rugged fieldstone masonry chimney rising from the ground hearth, penetrating through the dark roof plane, and capped with stone ledges and dual iron flues.',
-  )
-  chimneyGroup.add(chimneyGroupInternal)
-
-  // Assemble into root group and exploded view assemblies
-  // 1. Foundation assembly
   explodedFoundation.add(foundationGroup)
   explodedFoundation.add(detailsGroup)
 
-  // 2. Porch assembly
   explodedPorch.add(porchGroup)
   explodedPorch.add(railingsGroup)
   explodedPorch.add(stairsGroup)
 
-  // 3. Main house body assembly
   explodedMainHouse.add(mainWallsGroup)
   explodedMainHouse.add(doorsGroup)
   explodedMainHouse.add(windowsGroup)
 
-  // 4. Roof & Chimney & Dormers
   explodedRoof.add(roofGroup)
   explodedRoof.add(dormersGroup)
   explodedRoof.add(chimneyGroup)
@@ -1373,6 +1601,14 @@ export function buildRusticLogHouse(materials: HouseMaterialSet): BuiltHouseMode
   rootGroup.add(explodedMainHouse)
   rootGroup.add(explodedUpperStructure)
   rootGroup.add(explodedRoof)
+
+  rootGroup.traverse((obj) => {
+    const mesh = obj as THREE.Mesh
+    if (mesh.isMesh) {
+      const g = mesh.geometry
+      stats.triangles += (g.index ? g.index.count : g.getAttribute('position').count) / 3
+    }
+  })
 
   return {
     rootGroup,
@@ -1397,5 +1633,16 @@ export function buildRusticLogHouse(materials: HouseMaterialSet): BuiltHouseMode
       upperStructure: explodedUpperStructure,
       roof: explodedRoof,
     },
+    lightAnchors,
+    stats,
   }
+}
+
+/** Releases every geometry owned by a built house (materials are owned by the material set). */
+export function disposeHouseModel(model: BuiltHouseModel): void {
+  model.rootGroup.traverse((obj) => {
+    const mesh = obj as THREE.Mesh
+    if (mesh.isMesh) mesh.geometry.dispose()
+  })
+  model.metadataMap.clear()
 }

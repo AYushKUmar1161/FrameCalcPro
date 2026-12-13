@@ -2,20 +2,20 @@
   "name": "FrameCalcPro - Framing Material Estimator",
   "short_name": "FrameCalcPro",
   "description": "Fast, accurate framing material takeoffs and cost estimates for contractors and builders",
-  "start_url": "/",
+  "start_url": ".",
   "display": "standalone",
   "background_color": "#0F1115",
   "theme_color": "#FF5F6D",
   "orientation": "portrait-primary",
   "icons": [
     {
-      "src": "/icon-192.png",
+      "src": "icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any maskable"
     },
     {
-      "src": "/icon-512.png",
+      "src": "icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"
@@ -27,13 +27,13 @@
       "name": "New Project",
       "short_name": "New",
       "description": "Create a new framing project",
-      "url": "/projects/new"
+      "url": "projects/new"
     },
     {
       "name": "Dashboard",
       "short_name": "Dashboard",
       "description": "View all projects",
-      "url": "/dashboard"
+      "url": "dashboard"
     }
   ]
 }

@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js'
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import {
   Box,
   Layers,
@@ -12,16 +17,22 @@ import {
   Sunset,
   Moon,
   Trees,
+  RotateCw,
   Image as ImageIcon,
 } from 'lucide-react'
 import {
   createHouseMaterials,
+  disposeHouseMaterials,
+  listHouseMaterials,
   type HouseMaterialSet,
 } from './materials/HouseMaterials'
 import {
   buildRusticLogHouse,
+  disposeHouseModel,
   type BuiltHouseModel,
 } from './geometry/RusticLogHouseModel'
+import { buildSite, type BuiltSite } from './environment/Site'
+import { createLightingRig, type LightingRig } from './environment/LightingRig'
 import {
   DEFAULT_HOUSE_LAYERS,
   HOUSE_REFERENCE_VIEWS,
@@ -31,6 +42,7 @@ import {
   type LightingPreset,
   type ReferenceView,
   type RenderMode,
+  type RenderQuality,
 } from './types'
 
 export interface House3DViewerProps {
@@ -38,147 +50,70 @@ export interface House3DViewerProps {
   onSelectObject?: (meta: HouseObjectMetadata | null) => void
 }
 
-/**
- * Generates an equirectangular environment reflection map matching the time of day.
- * Provides physically accurate skylight and reflections on log timber, glass, metal, and stone.
- */
-function createSkyEnvironmentTexture(preset: LightingPreset): THREE.Texture {
-  if (typeof document === 'undefined') return new THREE.Texture()
-  const canvas = document.createElement('canvas')
-  canvas.width = 512
-  canvas.height = 256
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return new THREE.CanvasTexture(canvas)
+const HOUSE_TARGET = new THREE.Vector3(0, 3.9, 0)
+const DEFAULT_CAMERA_POSITION = new THREE.Vector3(15.5, 3.2, 21.5)
+/** ~40mm full-frame equivalent */
+const CAMERA_FOV = 34
 
-  const grad = ctx.createLinearGradient(0, 0, 0, 256)
-  if (preset === 'goldenHour') {
-    // Warm late afternoon / golden hour sunset
-    grad.addColorStop(0, '#59648a') // Soft twilight zenith
-    grad.addColorStop(0.3, '#bc8279')
-    grad.addColorStop(0.5, '#ea9355') // Intense warm amber horizon
-    grad.addColorStop(0.52, '#93583c')
-    grad.addColorStop(0.7, '#594030')
-    grad.addColorStop(1, '#2c1e16')
-  } else if (preset === 'dusk') {
-    // Deep evening twilight
-    grad.addColorStop(0, '#1a1f38')
-    grad.addColorStop(0.4, '#2d3356')
-    grad.addColorStop(0.5, '#5c4349') // Soft mauve sunset remnant
-    grad.addColorStop(0.52, '#382a2a')
-    grad.addColorStop(0.7, '#1e1b1b')
-    grad.addColorStop(1, '#111113')
-  } else {
-    // Alpine crisp daylight
-    grad.addColorStop(0, '#427ab8')
-    grad.addColorStop(0.35, '#8cb6e0')
-    grad.addColorStop(0.5, '#f0e6da') // Atmospheric haze at horizon
-    grad.addColorStop(0.52, '#9c8c7c')
-    grad.addColorStop(0.7, '#635c55')
-    grad.addColorStop(1, '#383531')
-  }
-  ctx.fillStyle = grad
-  ctx.fillRect(0, 0, 512, 256)
-
-  // Direct sun reflection source
-  if (preset !== 'dusk') {
-    const sunX = preset === 'goldenHour' ? 120 : 380
-    const sunY = preset === 'goldenHour' ? 110 : 80
-    const sunRad = preset === 'goldenHour' ? 160 : 130
-    const sunGrad = ctx.createRadialGradient(sunX, sunY, 6, sunX, sunY, sunRad)
-    if (preset === 'goldenHour') {
-      sunGrad.addColorStop(0, 'rgba(255, 220, 160, 0.98)')
-      sunGrad.addColorStop(0.25, 'rgba(255, 165, 80, 0.6)')
-      sunGrad.addColorStop(0.6, 'rgba(235, 110, 50, 0.25)')
-      sunGrad.addColorStop(1, 'rgba(235, 110, 50, 0)')
-    } else {
-      sunGrad.addColorStop(0, 'rgba(255, 252, 240, 0.98)')
-      sunGrad.addColorStop(0.3, 'rgba(255, 240, 210, 0.45)')
-      sunGrad.addColorStop(1, 'rgba(255, 240, 210, 0)')
+/** Quick capability probe so weak or software GPUs start in the light pipeline. */
+function detectDefaultQuality(renderer: THREE.WebGLRenderer): RenderQuality {
+  try {
+    const gl = renderer.getContext()
+    const ext = gl.getExtension('WEBGL_debug_renderer_info')
+    const gpu = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : ''
+    if (/swiftshader|llvmpipe|software|basic render/i.test(gpu)) return 'low'
+    // integrated graphics start in the light pipeline; High stays one click away
+    if (/intel.*(hd|uhd|iris)|mali|adreno|powervr/i.test(gpu)) return 'low'
+    if (!renderer.capabilities.isWebGL2 || renderer.capabilities.maxTextureSize < 8192) return 'low'
+    if (typeof navigator !== 'undefined') {
+      if (/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)) return 'low'
+      if (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 2) return 'low'
     }
-    ctx.fillStyle = sunGrad
-    ctx.fillRect(0, 0, 512, 256)
+  } catch {
+    return 'low'
   }
-
-  const texture = new THREE.CanvasTexture(canvas)
-  texture.mapping = THREE.EquirectangularReflectionMapping
-  return texture
+  return 'high'
 }
 
-/**
- * Generates an atmospheric photographic sky background with gentle distant mountain silhouettes.
- */
-function createSkyBackgroundTexture(preset: LightingPreset): THREE.Texture {
-  if (typeof document === 'undefined') return new THREE.Texture()
-  const canvas = document.createElement('canvas')
-  canvas.width = 1024
-  canvas.height = 512
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return new THREE.CanvasTexture(canvas)
+interface CameraTween {
+  fromPos: THREE.Vector3
+  toPos: THREE.Vector3
+  fromTarget: THREE.Vector3
+  toTarget: THREE.Vector3
+  t: number
+  duration: number
+}
 
-  const grad = ctx.createLinearGradient(0, 0, 0, 512)
-  if (preset === 'goldenHour') {
-    grad.addColorStop(0, '#3f496e')
-    grad.addColorStop(0.35, '#8e6265')
-    grad.addColorStop(0.5, '#e0834c')
-    grad.addColorStop(0.51, '#4f3e34')
-    grad.addColorStop(0.7, '#382b24')
-    grad.addColorStop(1, '#201814')
-  } else if (preset === 'dusk') {
-    grad.addColorStop(0, '#141829')
-    grad.addColorStop(0.38, '#232947')
-    grad.addColorStop(0.5, '#4a343b')
-    grad.addColorStop(0.51, '#221e1e')
-    grad.addColorStop(0.7, '#161414')
-    grad.addColorStop(1, '#0c0c0e')
-  } else {
-    grad.addColorStop(0, '#3e76b5')
-    grad.addColorStop(0.35, '#87b1de')
-    grad.addColorStop(0.5, '#eddcd0')
-    grad.addColorStop(0.51, '#5a554a')
-    grad.addColorStop(0.7, '#443f38')
-    grad.addColorStop(1, '#2b2824')
-  }
-  ctx.fillStyle = grad
-  ctx.fillRect(0, 0, 1024, 512)
-
-  // Atmospheric soft distant mountain horizon silhouette
-  ctx.fillStyle = preset === 'dusk' ? 'rgba(15, 17, 24, 0.45)' : (preset === 'goldenHour' ? 'rgba(70, 45, 40, 0.35)' : 'rgba(110, 125, 135, 0.25)')
-  ctx.beginPath()
-  ctx.moveTo(0, 256)
-  ctx.lineTo(140, 238)
-  ctx.lineTo(310, 246)
-  ctx.lineTo(470, 232)
-  ctx.lineTo(660, 248)
-  ctx.lineTo(840, 236)
-  ctx.lineTo(1024, 244)
-  ctx.lineTo(1024, 256)
-  ctx.lineTo(0, 256)
-  ctx.closePath()
-  ctx.fill()
-
-  const texture = new THREE.CanvasTexture(canvas)
-  texture.mapping = THREE.EquirectangularReflectionMapping
-  return texture
+/** Everything that lives for the lifetime of one mounted viewer. */
+interface Engine {
+  canvas: HTMLCanvasElement
+  scene: THREE.Scene
+  camera: THREE.PerspectiveCamera
+  renderer: THREE.WebGLRenderer
+  controls: OrbitControls
+  materials: HouseMaterialSet
+  house: BuiltHouseModel
+  site: BuiltSite
+  rig: LightingRig
+  studioGround: THREE.Mesh
+  sectionPlane: THREE.Plane
+  originalMaterials: Map<THREE.Mesh, THREE.Material | THREE.Material[]>
+  selected: Set<THREE.Mesh>
+  invalidate: (frames?: number) => void
+  shadowsDirty: () => void
+  setPipeline: (quality: RenderQuality, aoEnabled: boolean, bloomStrength: number) => void
+  flyTo: (position: THREE.Vector3, target: THREE.Vector3, immediate?: boolean) => void
+  state: { landscape: boolean }
 }
 
 export function House3DViewer({ className = '', onSelectObject }: House3DViewerProps) {
   const containerRef = useRef<HTMLDivElement>(null)
-  const canvasRef = useRef<HTMLCanvasElement>(null)
-
-  // Three.js References
-  const sceneRef = useRef<THREE.Scene | null>(null)
-  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null)
-  const rendererRef = useRef<THREE.WebGLRenderer | null>(null)
-  const controlsRef = useRef<OrbitControls | null>(null)
-  const houseModelRef = useRef<BuiltHouseModel | null>(null)
-  const materialsRef = useRef<HouseMaterialSet | null>(null)
-  const dirLightRef = useRef<THREE.DirectionalLight | null>(null)
-  const hemiLightRef = useRef<THREE.HemisphereLight | null>(null)
-  const groundBounceRef = useRef<THREE.DirectionalLight | null>(null)
-  const interiorLightsRef = useRef<THREE.Group | null>(null)
-  const groundGroupRef = useRef<THREE.Group | null>(null)
-  const contactShadowRef = useRef<THREE.Mesh | null>(null)
-  const sectionPlaneRef = useRef<THREE.Plane | null>(null)
+  const canvasHostRef = useRef<HTMLDivElement>(null)
+  const engineRef = useRef<Engine | null>(null)
+  const onSelectRef = useRef(onSelectObject)
+  useEffect(() => {
+    onSelectRef.current = onSelectObject
+  }, [onSelectObject])
 
   // Interaction State
   const [selectedMeta, setSelectedMeta] = useState<HouseObjectMetadata | null>(null)
@@ -188,6 +123,9 @@ export function House3DViewer({ className = '', onSelectObject }: House3DViewerP
   const [groundMode, setGroundMode] = useState<'landscape' | 'studio'>('landscape')
   const [layers, setLayers] = useState<HouseLayers>(DEFAULT_HOUSE_LAYERS)
   const [layersOpen, setLayersOpen] = useState(false)
+  const [quality, setQuality] = useState<RenderQuality | null>(null)
+  const [autoRotate, setAutoRotate] = useState(false)
+  const [engineReady, setEngineReady] = useState(0)
 
   // Exploded View
   const [isExploded, setIsExploded] = useState(false)
@@ -210,513 +148,601 @@ export function House3DViewer({ className = '', onSelectObject }: House3DViewerP
   const [measurementMode, setMeasurementMode] = useState(false)
   const [measuredDistance, setMeasuredDistance] = useState<string | null>(null)
   const measurePointsRef = useRef<THREE.Vector3[]>([])
+  const measurementModeRef = useRef(false)
+  useEffect(() => {
+    measurementModeRef.current = measurementMode
+  }, [measurementMode])
 
-  // Mesh Mapping for Raycasting
-  const originalMaterialsRef = useRef<Map<THREE.Mesh, THREE.Material | THREE.Material[]>>(new Map())
-  const selectedMeshRef = useRef<THREE.Mesh | null>(null)
+  const renderModeRef = useRef<RenderMode>('realistic')
 
-  // 1. Initialize Scene, Renderer, and Controls
+  /** Re-applies render-mode and selection-highlight materials to every house mesh. */
+  const refreshMaterials = useCallback(() => {
+    const engine = engineRef.current
+    if (!engine) return
+    const mats = engine.materials
+    const mode = renderModeRef.current
+    engine.house.rootGroup.traverse((obj) => {
+      const mesh = obj as THREE.Mesh
+      if (!mesh.isMesh) return
+      const original = engine.originalMaterials.get(mesh)
+      if (!original) return
+      if (engine.selected.has(mesh)) mesh.material = mats.selectedGlow
+      else if (mode === 'clay') mesh.material = mats.clay
+      else if (mode === 'technical') mesh.material = mats.technical
+      else if (mode === 'wireframe') mesh.material = mats.wireframe
+      else mesh.material = original
+    })
+    engine.invalidate()
+  }, [])
+
+  const selectObject = useCallback(
+    (meta: HouseObjectMetadata | null) => {
+      const engine = engineRef.current
+      if (!engine) return
+      engine.selected.clear()
+      if (meta?.mesh) {
+        meta.mesh.traverse((obj) => {
+          const mesh = obj as THREE.Mesh
+          if (mesh.isMesh) engine.selected.add(mesh)
+        })
+      }
+      refreshMaterials()
+      setSelectedMeta(meta)
+      onSelectRef.current?.(meta)
+    },
+    [refreshMaterials],
+  )
+
+  const selectObjectRef = useRef(selectObject)
+  useEffect(() => {
+    selectObjectRef.current = selectObject
+  }, [selectObject])
+
+  // 1. Initialize scene, renderer, post-processing and controls
   useEffect(() => {
     const container = containerRef.current
-    const canvas = canvasRef.current
-    if (!container || !canvas) return
+    const viewport = canvasHostRef.current
+    if (!container || !viewport) return
 
-    const width = container.clientWidth || 800
-    const height = container.clientHeight || 600
+    // The canvas is created per mount so each mount owns (and can release) its own GL context.
+    const canvas = document.createElement('canvas')
+    canvas.className = 'w-full h-full block focus:outline-none touch-none'
+    canvas.dataset.testid = 'house-3d-canvas'
+    viewport.appendChild(canvas)
 
-    // Scene
-    const scene = new THREE.Scene()
-    const envTex = createSkyEnvironmentTexture('daylight')
-    const bgTex = createSkyBackgroundTexture('daylight')
-    scene.environment = envTex
-    scene.background = bgTex
-    sceneRef.current = scene
+    let width = viewport.clientWidth || 800
+    let height = viewport.clientHeight || 600
 
-    // Camera
-    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 1000)
-    camera.position.set(16, 12, 22)
-    cameraRef.current = camera
-
-    // Renderer
-    const renderer = new THREE.WebGLRenderer({
-      canvas,
-      antialias: true,
-      powerPreference: 'high-performance',
-    })
-    renderer.setSize(width, height)
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-    renderer.shadowMap.enabled = true
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' })
+    renderer.outputColorSpace = THREE.SRGBColorSpace
     renderer.toneMapping = THREE.ACESFilmicToneMapping
-    renderer.toneMappingExposure = 1.15
+    renderer.toneMappingExposure = 0.6
+    renderer.shadowMap.enabled = true
+    renderer.shadowMap.type = THREE.PCFShadowMap
+    renderer.shadowMap.autoUpdate = false
     renderer.localClippingEnabled = true
-    rendererRef.current = renderer
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    renderer.setSize(width, height, false)
 
-    // Controls
+    const scene = new THREE.Scene()
+
+    const camera = new THREE.PerspectiveCamera(CAMERA_FOV, width / height, 0.25, 6000)
+    camera.position.copy(DEFAULT_CAMERA_POSITION)
+
     const controls = new OrbitControls(camera, canvas)
     controls.enableDamping = true
-    controls.dampingFactor = 0.05
-    controls.maxPolarAngle = Math.PI / 2 + 0.12 // Allow viewing from slightly below ground/porch
-    controls.minDistance = 3
-    controls.maxDistance = 60
-    controls.target.set(0, 4.2, 0) // Target center of house mass
-    controlsRef.current = controls
+    controls.dampingFactor = 0.07
+    controls.rotateSpeed = 0.75
+    controls.zoomSpeed = 0.9
+    controls.minDistance = 4
+    controls.maxDistance = 70
+    controls.maxPolarAngle = Math.PI * 0.56
+    controls.autoRotateSpeed = 0.7
+    controls.target.copy(HOUSE_TARGET)
+    controls.update()
 
-    // Build the House Materials & Model
-    const materials = createHouseMaterials()
-    materialsRef.current = materials
+    const defaultQuality = detectDefaultQuality(renderer)
+    const maxAnisotropy = renderer.capabilities.getMaxAnisotropy()
 
-    const builtHouse = buildRusticLogHouse(materials)
-    houseModelRef.current = builtHouse
-    scene.add(builtHouse.rootGroup)
+    const materials = createHouseMaterials({
+      textureSize: 512,
+      anisotropy: Math.min(8, maxAnisotropy),
+    })
+    const house = buildRusticLogHouse(materials)
+    scene.add(house.rootGroup)
 
-    // Lighting 1: Main Warm Directional Sunlight with Soft Shadows
-    const dirLight = new THREE.DirectionalLight(0xfffaed, 1.85)
-    dirLight.position.set(22, 34, 26)
-    dirLight.castShadow = true
-    dirLight.shadow.mapSize.width = 2048
-    dirLight.shadow.mapSize.height = 2048
-    dirLight.shadow.camera.near = 0.5
-    dirLight.shadow.camera.far = 100
-    dirLight.shadow.camera.left = -16
-    dirLight.shadow.camera.right = 16
-    dirLight.shadow.camera.top = 16
-    dirLight.shadow.camera.bottom = -16
-    dirLight.shadow.bias = -0.0004
-    scene.add(dirLight)
-    dirLightRef.current = dirLight
+    const site = buildSite(materials)
+    scene.add(site.group)
 
-    // Lighting 2: Atmospheric Sky Hemisphere Light
-    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x8a7f72, 0.85)
-    hemiLight.position.set(0, 50, 0)
-    scene.add(hemiLight)
-    hemiLightRef.current = hemiLight
+    // Neutral studio floor (shadow catcher) used when the landscape is switched off
+    const studioGeo = new THREE.CircleGeometry(80, 64)
+    const studioGround = new THREE.Mesh(studioGeo, materials.groundPaving)
+    studioGround.rotation.x = -Math.PI / 2
+    studioGround.position.y = -0.002
+    studioGround.receiveShadow = true
+    studioGround.visible = false
+    scene.add(studioGround)
 
-    // Lighting 3: Ground-Bounce Upward Fill Light (illuminates under porch, eaves, and joists)
-    const groundBounce = new THREE.DirectionalLight(0x9a846c, 0.65)
-    groundBounce.position.set(0, -20, 0)
-    groundBounce.target.position.set(0, 3, 0)
-    scene.add(groundBounce)
-    scene.add(groundBounce.target)
-    groundBounceRef.current = groundBounce
+    const rig = createLightingRig(renderer, scene, materials, house.lightAnchors)
 
-    // Lighting 4: Cozy Interior Room Lights & Exterior Carriage Lanterns
-    const interiorGroup = new THREE.Group()
-    interiorGroup.name = 'CabinInteriorAndSconceLights'
+    // Section plane is applied per material so full-screen post passes are never clipped.
+    const sectionPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 1000)
 
-    const intLightCenter = new THREE.PointLight(0xffbe76, 1.2, 14, 1.4)
-    intLightCenter.position.set(0, 2.9, 0.5)
-    interiorGroup.add(intLightCenter)
-
-    const intLightFront = new THREE.PointLight(0xffae5a, 1.0, 10, 1.4)
-    intLightFront.position.set(0, 3.1, 1.9)
-    interiorGroup.add(intLightFront)
-
-    const intLightLoft = new THREE.PointLight(0xffbe76, 1.0, 10, 1.4)
-    intLightLoft.position.set(0, 6.8, 0.6)
-    interiorGroup.add(intLightLoft)
-
-    const sconceL = new THREE.PointLight(0xffa834, 1.2, 5.5, 2)
-    sconceL.position.set(-0.95, 3.1, 3.15)
-    interiorGroup.add(sconceL)
-
-    const sconceR = new THREE.PointLight(0xffa834, 1.2, 5.5, 2)
-    sconceR.position.set(0.95, 3.1, 3.15)
-    interiorGroup.add(sconceR)
-
-    scene.add(interiorGroup)
-    interiorLightsRef.current = interiorGroup
-
-    // Ground Environment: Natural Lawn & Flagstone Walkway & Gravel Apron
-    const groundGroup = new THREE.Group()
-    groundGroup.name = 'LandscapeEnvironment'
-
-    // 1. Natural alpine lawn / pine earth plane
-    const terrainGeo = new THREE.CircleGeometry(36, 48)
-    const terrainMesh = new THREE.Mesh(terrainGeo, materials.terrainGrass)
-    terrainMesh.rotation.x = -Math.PI / 2
-    terrainMesh.position.y = -0.015
-    terrainMesh.receiveShadow = true
-    groundGroup.add(terrainMesh)
-
-    // 2. Natural flagstone walkway leading up to the front central stairs
-    const walkwayGeo = new THREE.PlaneGeometry(2.4, 14.0)
-    const walkwayMesh = new THREE.Mesh(walkwayGeo, materials.walkwayStone)
-    walkwayMesh.rotation.x = -Math.PI / 2
-    walkwayMesh.position.set(0, -0.01, 11.2)
-    walkwayMesh.receiveShadow = true
-    groundGroup.add(walkwayMesh)
-
-    // 3. Crushed stone bed perimeter beneath porch piers
-    const apronGeo = new THREE.PlaneGeometry(12.6, 9.4)
-    const apronMesh = new THREE.Mesh(apronGeo, materials.stoneMasonry)
-    apronMesh.rotation.x = -Math.PI / 2
-    apronMesh.position.set(0, -0.012, 0)
-    apronMesh.receiveShadow = true
-    groundGroup.add(apronMesh)
-
-    scene.add(groundGroup)
-    groundGroupRef.current = groundGroup
-
-    // Subtle Ground Contact Shadow Plane (Crisp ambient occlusion under foundation)
-    const groundGeo = new THREE.PlaneGeometry(60, 60)
-    const groundMat = new THREE.ShadowMaterial({ opacity: 0.35 })
-    const contactShadow = new THREE.Mesh(groundGeo, groundMat)
-    contactShadow.rotation.x = -Math.PI / 2
-    contactShadow.position.y = -0.005
-    contactShadow.receiveShadow = true
-    scene.add(contactShadow)
-    contactShadowRef.current = contactShadow
-
-    // Cache original materials for raycast restore
-    builtHouse.rootGroup.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        const mesh = obj as THREE.Mesh
-        originalMaterialsRef.current.set(mesh, mesh.material)
-      }
+    const originalMaterials = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>()
+    house.rootGroup.traverse((obj) => {
+      const mesh = obj as THREE.Mesh
+      if (mesh.isMesh) originalMaterials.set(mesh, mesh.material)
     })
 
-    // Animation Loop
-    let animId: number
-    const animate = () => {
-      animId = requestAnimationFrame(animate)
-      controls.update()
-      renderer.render(scene, camera)
-    }
-    animate()
+    // --- Post-processing pipeline (High quality) -------------------------------
+    let composer: EffectComposer | null = null
+    let gtao: GTAOPass | null = null
+    let bloom: UnrealBloomPass | null = null
+    let pixelRatio = Math.min(window.devicePixelRatio || 1, 2)
 
-    // Resize Observer
+    const disposeComposer = (): void => {
+      if (!composer) return
+      for (const pass of composer.passes) pass.dispose()
+      composer.renderTarget1.dispose()
+      composer.renderTarget2.dispose()
+      composer.dispose()
+      composer = null
+      gtao = null
+      bloom = null
+    }
+
+    const buildComposer = (): void => {
+      const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 })
+      const c = new EffectComposer(renderer, target)
+      c.setPixelRatio(pixelRatio)
+      c.setSize(width, height)
+      c.addPass(new RenderPass(scene, camera))
+      const ao = new GTAOPass(scene, camera, width, height)
+      ao.blendIntensity = 1
+      ao.updateGtaoMaterial({
+        radius: 0.7,
+        distanceExponent: 1.4,
+        thickness: 1.6,
+        distanceFallOff: 1,
+        scale: 1.15,
+        samples: 12,
+        screenSpaceRadius: false,
+      })
+      ao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, radiusExponent: 2, rings: 2, samples: 12 })
+      ao.normalMaterial.clippingPlanes = [sectionPlane]
+      c.addPass(ao)
+      const bl = new UnrealBloomPass(new THREE.Vector2(width, height), 0.2, 0.55, 1.15)
+      bl.enabled = false
+      c.addPass(bl)
+      c.addPass(new OutputPass())
+      composer = c
+      gtao = ao
+      bloom = bl
+    }
+
+    let needsRender = 3
+    const invalidate = (frames = 2): void => {
+      needsRender = Math.max(needsRender, frames)
+    }
+    const shadowsDirty = (): void => {
+      renderer.shadowMap.needsUpdate = true
+      invalidate()
+    }
+
+    const setPipeline = (q: RenderQuality, aoEnabled: boolean, bloomStrength: number): void => {
+      pixelRatio = Math.min(window.devicePixelRatio || 1, q === 'high' ? 2 : 1.25)
+      renderer.setPixelRatio(pixelRatio)
+      renderer.setSize(width, height, false)
+      rig.setShadowMapSize(q === 'high' ? 4096 : 2048)
+      site.setQuality(q)
+      if (q === 'high') {
+        if (!composer) buildComposer()
+        if (composer) {
+          composer.setPixelRatio(pixelRatio)
+          composer.setSize(width, height)
+        }
+        if (gtao) gtao.enabled = aoEnabled
+        if (bloom) {
+          bloom.enabled = bloomStrength > 0.001
+          bloom.strength = bloomStrength
+        }
+      } else {
+        disposeComposer()
+      }
+      canvas.dataset.quality = q
+      shadowsDirty()
+    }
+
+    // --- Camera fly-to ------------------------------------------------------------
+    let tween: CameraTween | null = null
+    const flyTo = (position: THREE.Vector3, target: THREE.Vector3, immediate = false): void => {
+      if (immediate) {
+        camera.position.copy(position)
+        controls.target.copy(target)
+        controls.update()
+        tween = null
+      } else {
+        tween = {
+          fromPos: camera.position.clone(),
+          toPos: position.clone(),
+          fromTarget: controls.target.clone(),
+          toTarget: target.clone(),
+          t: 0,
+          duration: 0.75,
+        }
+      }
+      invalidate()
+    }
+
+    const state = { landscape: true }
+
+    const engine: Engine = {
+      canvas,
+      scene,
+      camera,
+      renderer,
+      controls,
+      materials,
+      house,
+      site,
+      rig,
+      studioGround,
+      sectionPlane,
+      originalMaterials,
+      selected: new Set(),
+      invalidate,
+      shadowsDirty,
+      setPipeline,
+      flyTo,
+      state,
+    }
+    engineRef.current = engine
+    const debugHost = window as unknown as { __houseEngine?: Engine }
+    if (import.meta.env.DEV) debugHost.__houseEngine = engine
+
+    // --- Pointer interaction ---------------------------------------------------------
+    const raycaster = new THREE.Raycaster()
+    const pointer = new THREE.Vector2()
+    let downX = 0
+    let downY = 0
+    let hoverPending = false
+    let lastHoverEvent: PointerEvent | null = null
+
+    const pick = (event: PointerEvent): THREE.Intersection | null => {
+      const rect = canvas.getBoundingClientRect()
+      pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1)
+      raycaster.setFromCamera(pointer, camera)
+      const hits = raycaster.intersectObjects(house.rootGroup.children, true)
+      for (const hit of hits) {
+        // ignore geometry removed by the section cut
+        if (sectionPlane.constant < 900 && sectionPlane.distanceToPoint(hit.point) < 0) continue
+        return hit
+      }
+      return null
+    }
+
+    const metaFor = (object: THREE.Object3D | null): HouseObjectMetadata | undefined => {
+      let current = object
+      while (current) {
+        const meta = house.metadataMap.get(current)
+        if (meta) return meta
+        current = current.parent
+      }
+      return undefined
+    }
+
+    const onPointerDown = (event: PointerEvent): void => {
+      downX = event.clientX
+      downY = event.clientY
+    }
+
+    const onPointerUp = (event: PointerEvent): void => {
+      // A drag is an orbit, not a click
+      if (Math.hypot(event.clientX - downX, event.clientY - downY) > 5) return
+      const hit = pick(event)
+      if (measurementModeRef.current) {
+        if (hit) {
+          measurePointsRef.current.push(hit.point.clone())
+          if (measurePointsRef.current.length === 2) {
+            const [p1, p2] = measurePointsRef.current
+            const distM = p1.distanceTo(p2)
+            setMeasuredDistance(`${(distM * 3.28084).toFixed(2)} ft (${distM.toFixed(2)} m)`)
+            measurePointsRef.current = []
+          }
+        }
+        return
+      }
+      selectObjectRef.current(hit ? (metaFor(hit.object) ?? null) : null)
+    }
+
+    const runHover = (): void => {
+      hoverPending = false
+      if (!lastHoverEvent || lastHoverEvent.buttons !== 0) return
+      const hit = pick(lastHoverEvent)
+      const meta = hit ? metaFor(hit.object) : undefined
+      if (meta) {
+        setHoveredName(`${meta.name} (${meta.category})`)
+        canvas.style.cursor = 'pointer'
+      } else {
+        setHoveredName(null)
+        canvas.style.cursor = 'grab'
+      }
+    }
+    const onPointerMove = (event: PointerEvent): void => {
+      lastHoverEvent = event
+      if (!hoverPending) {
+        hoverPending = true
+        requestAnimationFrame(runHover)
+      }
+    }
+    const onPointerLeave = (): void => {
+      lastHoverEvent = null
+      setHoveredName(null)
+    }
+    canvas.addEventListener('pointerdown', onPointerDown)
+    canvas.addEventListener('pointerup', onPointerUp)
+    canvas.addEventListener('pointermove', onPointerMove)
+    canvas.addEventListener('pointerleave', onPointerLeave)
+
+    const onControlsChange = (): void => invalidate(1)
+    const onControlsStart = (): void => {
+      tween = null
+    }
+    controls.addEventListener('change', onControlsChange)
+    controls.addEventListener('start', onControlsStart)
+
+    // --- Render loop (on demand) ----------------------------------------------------------
+    let raf = 0
+    let last = performance.now()
+    let fpsFrames = 0
+    let fpsTime = 0
+    let cpuAccum = 0
+    let disposed = false
+
+    const frame = (now: number): void => {
+      if (disposed) return
+      raf = requestAnimationFrame(frame)
+      const dt = Math.min(0.1, (now - last) / 1000)
+      last = now
+      if (document.hidden) return
+
+      if (tween) {
+        tween.t = Math.min(1, tween.t + dt / tween.duration)
+        const k = tween.t * tween.t * (3 - 2 * tween.t)
+        camera.position.lerpVectors(tween.fromPos, tween.toPos, k)
+        controls.target.lerpVectors(tween.fromTarget, tween.toTarget, k)
+        if (tween.t >= 1) tween = null
+        invalidate(1)
+      }
+
+      const moved = controls.update(dt)
+
+      // Keep the camera above the terrain
+      const ground = state.landscape ? site.heightAt(camera.position.x, camera.position.z) : 0
+      if (camera.position.y < ground + 0.45) {
+        camera.position.y = ground + 0.45
+        camera.lookAt(controls.target)
+      }
+
+      if (!moved && needsRender <= 0 && !controls.autoRotate) return
+      needsRender = Math.max(0, needsRender - 1)
+
+      const t0 = performance.now()
+      if (composer) composer.render(dt)
+      else renderer.render(scene, camera)
+      cpuAccum += performance.now() - t0
+
+      fpsFrames++
+      fpsTime += dt
+      if (fpsFrames >= 20) {
+        canvas.dataset.fps = (fpsFrames / Math.max(fpsTime, 1e-3)).toFixed(1)
+        canvas.dataset.cpuMs = (cpuAccum / fpsFrames).toFixed(2)
+        canvas.dataset.calls = String(renderer.info.render.calls)
+        canvas.dataset.triangles = String(renderer.info.render.triangles)
+        fpsFrames = 0
+        fpsTime = 0
+        cpuAccum = 0
+      }
+    }
+    raf = requestAnimationFrame(frame)
+
+    const onVisibility = (): void => {
+      last = performance.now()
+      invalidate()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const { width: w, height: h } = entry.contentRect
         if (w > 0 && h > 0) {
+          width = w
+          height = h
           camera.aspect = w / h
           camera.updateProjectionMatrix()
-          renderer.setSize(w, h)
+          renderer.setSize(w, h, false)
+          if (composer) composer.setSize(w, h)
+          invalidate()
         }
       }
     })
-    ro.observe(container)
+    ro.observe(viewport)
+
+    setQuality((q) => q ?? defaultQuality)
+    setEngineReady((n) => n + 1)
 
     return () => {
-      cancelAnimationFrame(animId)
+      disposed = true
+      cancelAnimationFrame(raf)
       ro.disconnect()
+      document.removeEventListener('visibilitychange', onVisibility)
+      canvas.removeEventListener('pointerdown', onPointerDown)
+      canvas.removeEventListener('pointerup', onPointerUp)
+      canvas.removeEventListener('pointermove', onPointerMove)
+      canvas.removeEventListener('pointerleave', onPointerLeave)
+      controls.removeEventListener('change', onControlsChange)
+      controls.removeEventListener('start', onControlsStart)
       controls.dispose()
+      disposeComposer()
+      rig.dispose()
+      site.dispose()
+      disposeHouseModel(house)
+      disposeHouseMaterials(materials)
+      studioGeo.dispose()
+      scene.clear()
+      renderer.renderLists.dispose()
       renderer.dispose()
+      renderer.forceContextLoss()
+      canvas.remove()
+      if (engineRef.current === engine) engineRef.current = null
+      if (debugHost.__houseEngine === engine) delete debugHost.__houseEngine
     }
   }, [])
 
-  // 2. Camera Preset Transitions
+  // 2. Camera presets (animated)
   const setCameraPreset = useCallback((preset: CameraPreset) => {
-    const camera = cameraRef.current
-    const controls = controlsRef.current
-    if (!camera || !controls) return
-
+    const engine = engineRef.current
+    if (!engine) return
     setActiveCameraPreset(preset)
-    const target = new THREE.Vector3(0, 4.2, 0)
-    controls.target.copy(target)
-
+    const target = HOUSE_TARGET.clone()
+    const position = new THREE.Vector3()
     switch (preset) {
       case 'front':
-        camera.position.set(0, 4.2, 24)
+        position.set(0, 4.0, 28)
         break
       case 'rear':
-        camera.position.set(0, 4.2, -24)
+        position.set(0, 4.0, -28)
         break
       case 'left':
-        camera.position.set(-24, 4.2, 0)
+        position.set(-28, 4.0, 0)
         break
       case 'right':
-        camera.position.set(24, 4.2, 0)
+        position.set(28, 4.0, 0)
         break
       case 'front-left':
-        camera.position.set(-18, 9, 18)
+        position.set(-18, 7, 20)
         break
       case 'front-right':
-        camera.position.set(18, 9, 18)
+        position.set(18, 7, 20)
         break
       case 'top':
-        camera.position.set(0, 32, 0.01)
+        position.set(0, 36, 0.02)
         break
       case 'underneath':
-        camera.position.set(0, -1.2, 16)
-        controls.target.set(0, 1.8, 0)
+        // low eye-level look under the deck at the piers, girders and joists
+        position.set(7.5, 0.9, 12.5)
+        target.set(0, 1.5, 0)
         break
-      case 'fit':
+      case 'fit': {
+        // keep the current viewing direction, back off until the whole house fits
+        const dir = engine.camera.position.clone().sub(engine.controls.target)
+        if (dir.lengthSq() < 1e-6) dir.set(0.5, 0.1, 0.8)
+        dir.normalize()
+        const radius = 9.2
+        const vFov = (engine.camera.fov * Math.PI) / 180
+        const hFov = 2 * Math.atan(Math.tan(vFov / 2) * engine.camera.aspect)
+        const dist = radius / Math.sin(Math.min(vFov, hFov) / 2)
+        target.set(0, 4.6, 0.4)
+        position.copy(target).addScaledVector(dir, dist)
+        break
+      }
       case 'perspective':
       default:
-        camera.position.set(16, 12, 22)
+        position.copy(DEFAULT_CAMERA_POSITION)
         break
     }
-    controls.update()
+    engine.flyTo(position, target)
   }, [])
 
-  // 3. Render Mode Switching (Realistic, Technical, Clay, Wireframe)
+  // 3. Render mode
   useEffect(() => {
-    const built = houseModelRef.current
-    const mats = materialsRef.current
-    if (!built || !mats) return
+    renderModeRef.current = renderMode
+    refreshMaterials()
+  }, [renderMode, refreshMaterials, engineReady])
 
-    built.rootGroup.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        const mesh = obj as THREE.Mesh
-        if (renderMode === 'clay') {
-          mesh.material = mats.clay
-        } else if (renderMode === 'technical') {
-          mesh.material = mats.technical
-        } else if (renderMode === 'wireframe') {
-          mesh.material = mats.wireframe
-        } else {
-          // Restore original realistic PBR material
-          if (originalMaterialsRef.current.has(mesh)) {
-            mesh.material = originalMaterialsRef.current.get(mesh)!
-          }
-        }
-      }
-    })
-  }, [renderMode])
-
-  // 4. Lighting & Environment Sync (Daylight, Golden Hour, Dusk / Night Glow)
+  // 4. Lighting, environment and render pipeline
   useEffect(() => {
-    const scene = sceneRef.current
-    const dir = dirLightRef.current
-    const hemi = hemiLightRef.current
-    const bounce = groundBounceRef.current
-    const interior = interiorLightsRef.current
-    const ground = groundGroupRef.current
-    if (!scene || !dir || !hemi) return
+    const engine = engineRef.current
+    if (!engine || !quality) return
+    const landscape = groundMode === 'landscape'
+    engine.state.landscape = landscape
+    engine.site.group.visible = landscape
+    engine.studioGround.visible = !landscape
+    const cfg = engine.rig.apply(lightingPreset, landscape)
+    engine.site.setAtmosphere(engine.rig.haze)
+    // Screen-space AO only makes sense on shaded, solid surfaces
+    const aoEnabled = renderMode !== 'wireframe'
+    engine.setPipeline(quality, aoEnabled, renderMode === 'realistic' ? cfg.bloomStrength : 0)
+    engine.shadowsDirty()
+  }, [lightingPreset, groundMode, quality, renderMode, engineReady])
 
-    // Update Ground Visibility
-    if (ground) {
-      ground.visible = groundMode === 'landscape'
-    }
-
-    // Sky Background & Environment Map
-    if (groundMode === 'landscape') {
-      scene.environment = createSkyEnvironmentTexture(lightingPreset)
-      scene.background = createSkyBackgroundTexture(lightingPreset)
-    } else {
-      // Clean Studio Mode
-      scene.environment = createSkyEnvironmentTexture(lightingPreset)
-      scene.background = new THREE.Color(lightingPreset === 'dusk' ? 0x181a20 : (lightingPreset === 'goldenHour' ? 0xede0d4 : 0xf1f3f5))
-    }
-
-    if (lightingPreset === 'goldenHour') {
-      // Warm dramatic sunset setting
-      dir.color.setHex(0xffaa54)
-      dir.intensity = 2.1
-      dir.position.set(-28, 16, 24)
-      hemi.color.setHex(0xffd5ad)
-      hemi.groundColor.setHex(0x4a3424)
-      hemi.intensity = 0.72
-      if (bounce) {
-        bounce.color.setHex(0x8a6245)
-        bounce.intensity = 0.55
-      }
-      if (interior) {
-        interior.children.forEach((l) => {
-          if ((l as THREE.PointLight).isPointLight) {
-            (l as THREE.PointLight).intensity = 1.6
-          }
-        })
-      }
-    } else if (lightingPreset === 'dusk') {
-      // Atmospheric evening twilight with glowing cabin windows
-      dir.color.setHex(0x8295c4)
-      dir.intensity = 0.65
-      dir.position.set(-20, 14, 20)
-      hemi.color.setHex(0x424a73)
-      hemi.groundColor.setHex(0x1a1817)
-      hemi.intensity = 0.38
-      if (bounce) {
-        bounce.intensity = 0.15
-      }
-      if (interior) {
-        interior.children.forEach((l) => {
-          if ((l as THREE.PointLight).isPointLight) {
-            (l as THREE.PointLight).intensity = 2.8 // Warm, cozy glow shining through windows
-          }
-        })
-      }
-    } else {
-      // Crisp alpine daylight
-      dir.color.setHex(0xfffaed)
-      dir.intensity = 1.85
-      dir.position.set(22, 34, 26)
-      hemi.color.setHex(0xffffff)
-      hemi.groundColor.setHex(0x8a7f72)
-      hemi.intensity = 0.85
-      if (bounce) {
-        bounce.color.setHex(0x9a846c)
-        bounce.intensity = 0.65
-      }
-      if (interior) {
-        interior.children.forEach((l) => {
-          if ((l as THREE.PointLight).isPointLight) {
-            (l as THREE.PointLight).intensity = 0.8
-          }
-        })
-      }
-    }
-  }, [lightingPreset, groundMode])
-
-
-  // 5. Layer Visibility Sync
+  // 5. Layer visibility
   useEffect(() => {
-    const built = houseModelRef.current
-    if (!built) return
+    const engine = engineRef.current
+    if (!engine) return
+    const g = engine.house.layerGroups
+    g.mainWalls.visible = layers.mainWalls
+    g.roof.visible = layers.roof
+    g.dormers.visible = layers.dormers
+    g.chimney.visible = layers.chimney
+    g.porch.visible = layers.porch
+    g.railings.visible = layers.railings
+    g.stairs.visible = layers.stairs
+    g.windows.visible = layers.windows
+    g.doors.visible = layers.doors
+    g.foundation.visible = layers.foundation
+    g.details.visible = layers.details
+    engine.shadowsDirty()
+  }, [layers, engineReady])
 
-    built.layerGroups.mainWalls.visible = layers.mainWalls
-    built.layerGroups.roof.visible = layers.roof
-    built.layerGroups.dormers.visible = layers.dormers
-    built.layerGroups.chimney.visible = layers.chimney
-    built.layerGroups.porch.visible = layers.porch
-    built.layerGroups.railings.visible = layers.railings
-    built.layerGroups.stairs.visible = layers.stairs
-    built.layerGroups.windows.visible = layers.windows
-    built.layerGroups.doors.visible = layers.doors
-    built.layerGroups.foundation.visible = layers.foundation
-    built.layerGroups.details.visible = layers.details
-  }, [layers])
-
-  // 6. Exploded View Animation
+  // 6. Exploded view
   useEffect(() => {
-    const built = houseModelRef.current
-    if (!built) return
-
+    const engine = engineRef.current
+    if (!engine) return
     const factor = isExploded ? explodedFactor : 0
+    const a = engine.house.assembliesForExploded
+    a.foundation.position.y = -factor * 2.2
+    a.porch.position.y = -factor * 0.8
+    a.mainHouse.position.y = 0
+    a.roof.position.y = factor * 4.5
+    engine.shadowsDirty()
+  }, [isExploded, explodedFactor, engineReady])
 
-    // Foundation moves downward
-    built.assembliesForExploded.foundation.position.y = -factor * 2.2
-    // Porch moves slightly down
-    built.assembliesForExploded.porch.position.y = -factor * 0.8
-    // Main house stays in middle
-    built.assembliesForExploded.mainHouse.position.y = 0
-    // Roof & Dormers move upward smoothly
-    built.assembliesForExploded.roof.position.y = factor * 4.5
-  }, [isExploded, explodedFactor])
-
-  // 7. Section / Clipping Plane Tool
+  // 7. Section / clipping plane
   useEffect(() => {
-    const renderer = rendererRef.current
-    if (!renderer) return
-
-    if (sectionAxis === 'off') {
-      renderer.clippingPlanes = []
-      sectionPlaneRef.current = null
-      return
+    const engine = engineRef.current
+    if (!engine) return
+    const plane = engine.sectionPlane
+    const active = sectionAxis !== 'off'
+    if (!active) {
+      plane.normal.set(0, -1, 0)
+      plane.constant = 1000
+    } else {
+      if (sectionAxis === 'x') plane.normal.set(-1, 0, 0)
+      else if (sectionAxis === 'z') plane.normal.set(0, 0, -1)
+      else plane.normal.set(0, -1, 0)
+      plane.constant = sectionOffset
     }
-
-    let normal = new THREE.Vector3(0, -1, 0)
-    if (sectionAxis === 'x') normal = new THREE.Vector3(-1, 0, 0)
-    if (sectionAxis === 'z') normal = new THREE.Vector3(0, 0, -1)
-
-    const plane = new THREE.Plane(normal, sectionOffset)
-    sectionPlaneRef.current = plane
-    renderer.clippingPlanes = [plane]
-  }, [sectionAxis, sectionOffset])
-
-  // 8. Raycasting Selection & Inspection
-  const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current
-    const camera = cameraRef.current
-    const built = houseModelRef.current
-    if (!canvas || !camera || !built) return
-
-    const rect = canvas.getBoundingClientRect()
-    const x = ((event.clientX - rect.left) / rect.width) * 2 - 1
-    const y = -((event.clientY - rect.top) / rect.height) * 2 + 1
-
-    const raycaster = new THREE.Raycaster()
-    raycaster.setFromCamera(new THREE.Vector2(x, y), camera)
-
-    // Measurement mode handles 2 clicks
-    if (measurementMode) {
-      const intersects = raycaster.intersectObjects(built.rootGroup.children, true)
-      if (intersects.length > 0) {
-        const point = intersects[0].point
-        measurePointsRef.current.push(point)
-        if (measurePointsRef.current.length === 2) {
-          const p1 = measurePointsRef.current[0]
-          const p2 = measurePointsRef.current[1]
-          const distM = p1.distanceTo(p2)
-          const distFt = distM * 3.28084
-          setMeasuredDistance(`${distFt.toFixed(2)} ft (${distM.toFixed(2)} m)`)
-          measurePointsRef.current = []
-        }
-      }
-      return
-    }
-
-    const intersects = raycaster.intersectObjects(built.rootGroup.children, true)
-
-    if (intersects.length > 0) {
-      const hitMesh = intersects[0].object as THREE.Mesh
-
-      // Find closest registered metadata in map or traverse upwards
-      let currentObj: THREE.Object3D | null = hitMesh
-      let meta: HouseObjectMetadata | undefined
-      while (currentObj && !meta) {
-        meta = built.metadataMap.get(currentObj)
-        currentObj = currentObj.parent
-      }
-
-      if (meta) {
-        setSelectedMeta(meta)
-        onSelectObject?.(meta)
-
-        // Restore previous selection material
-        if (selectedMeshRef.current && originalMaterialsRef.current.has(selectedMeshRef.current)) {
-          selectedMeshRef.current.material = originalMaterialsRef.current.get(selectedMeshRef.current)!
-        }
-
-        // Apply glow to selected mesh
-        selectedMeshRef.current = hitMesh
-        hitMesh.material = materialsRef.current!.selectedGlow
-        return
+    for (const mat of listHouseMaterials(engine.materials)) {
+      const next = active ? [plane] : null
+      if ((mat.clippingPlanes === null) !== (next === null)) {
+        mat.clippingPlanes = next
+        mat.clipShadows = active
+        mat.needsUpdate = true
       }
     }
+    engine.shadowsDirty()
+  }, [sectionAxis, sectionOffset, engineReady])
 
-    // Clicked background: Deselect
-    if (selectedMeshRef.current && originalMaterialsRef.current.has(selectedMeshRef.current)) {
-      selectedMeshRef.current.material = originalMaterialsRef.current.get(selectedMeshRef.current)!
-    }
-    selectedMeshRef.current = null
-    setSelectedMeta(null)
-    onSelectObject?.(null)
-  }
+  // 8. Showcase auto-rotate
+  useEffect(() => {
+    const engine = engineRef.current
+    if (!engine) return
+    engine.controls.autoRotate = autoRotate
+    engine.invalidate()
+  }, [autoRotate, engineReady])
 
-  // Pointer Hover detection for fast HUD feedback
-  const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current
-    const camera = cameraRef.current
-    const built = houseModelRef.current
-    if (!canvas || !camera || !built) return
-
-    const rect = canvas.getBoundingClientRect()
-    const x = ((event.clientX - rect.left) / rect.width) * 2 - 1
-    const y = -((event.clientY - rect.top) / rect.height) * 2 + 1
-
-    const raycaster = new THREE.Raycaster()
-    raycaster.setFromCamera(new THREE.Vector2(x, y), camera)
-    const intersects = raycaster.intersectObjects(built.rootGroup.children, true)
-
-    if (intersects.length > 0) {
-      let currentObj: THREE.Object3D | null = intersects[0].object
-      let meta: HouseObjectMetadata | undefined
-      while (currentObj && !meta) {
-        meta = built.metadataMap.get(currentObj)
-        currentObj = currentObj.parent
-      }
-      if (meta) {
-        setHoveredName(`${meta.name} (${meta.category})`)
-        canvas.style.cursor = 'pointer'
-        return
-      }
-    }
-    setHoveredName(null)
-    canvas.style.cursor = 'default'
-  }
+  const clearSelection = () => selectObject(null)
 
   return (
     <div
@@ -755,10 +781,13 @@ export function House3DViewer({ className = '', onSelectObject }: House3DViewerP
 
       {/* Main 3D Viewport */}
       <div className={`relative ${isSideBySide ? 'w-1/2' : 'w-full'} h-full flex flex-col`}>
+        {/* The WebGL canvas is created and inserted here by the viewer effect (React never renders children into it) */}
+        <div ref={canvasHostRef} className="absolute inset-0" />
+
         {/* Reference Image Overlay (When opacity > 0) */}
         {overlayOpacity > 0 && (
           <div
-            className="absolute inset-0 pointer-events-none z-0 flex items-center justify-center transition-opacity duration-150"
+            className="absolute inset-0 pointer-events-none z-10 flex items-center justify-center transition-opacity duration-150"
             style={{ opacity: overlayOpacity }}
           >
             <img
@@ -768,14 +797,6 @@ export function House3DViewer({ className = '', onSelectObject }: House3DViewerP
             />
           </div>
         )}
-
-        {/* 3D Canvas */}
-        <canvas
-          ref={canvasRef}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          className="relative z-1 w-full h-full block focus:outline-none"
-        />
 
         {/* Floating Top Architectural Toolbar */}
         <div className="absolute top-4 left-4 right-4 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
@@ -806,14 +827,27 @@ export function House3DViewer({ className = '', onSelectObject }: House3DViewerP
                 {label}
               </button>
             ))}
+            <div className="h-4 w-px bg-zinc-200 mx-1" />
+            <button
+              onClick={() => setAutoRotate((v) => !v)}
+              title="Showcase: slow automatic orbit"
+              aria-pressed={autoRotate}
+              className={`px-2 py-1 text-xs font-semibold rounded-md flex items-center gap-1 transition-all ${
+                autoRotate ? 'bg-brand-600 text-white shadow-xs' : 'text-zinc-600 hover:bg-zinc-100'
+              }`}
+            >
+              <RotateCw className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">Showcase</span>
+            </button>
           </div>
 
-          {/* Right Tools: Render Mode, Lighting, Reference, Layers */}
+          {/* Right Tools: Render Mode, Quality, Lighting, Reference, Layers */}
           <div className="pointer-events-auto flex items-center gap-1.5 bg-white/90 backdrop-blur-md px-2.5 py-1.5 rounded-xl border border-zinc-200/80 shadow-xs">
             {/* Render Mode Dropdown */}
             <select
               value={renderMode}
               onChange={(e) => setRenderMode(e.target.value as RenderMode)}
+              aria-label="Render mode"
               className="text-xs font-bold bg-transparent text-zinc-700 py-0.5 px-1 focus:outline-none cursor-pointer"
             >
               <option value="realistic">Realistic (PBR)</option>
@@ -822,13 +856,26 @@ export function House3DViewer({ className = '', onSelectObject }: House3DViewerP
               <option value="wireframe">Wireframe</option>
             </select>
 
+            {/* Quality */}
+            <select
+              value={quality ?? 'high'}
+              onChange={(e) => setQuality(e.target.value as RenderQuality)}
+              aria-label="Render quality"
+              title="Quality: High adds ambient occlusion, 4K shadows, bloom and denser vegetation. Low is for weaker GPUs."
+              className="text-xs font-bold bg-transparent text-zinc-700 py-0.5 px-1 focus:outline-none cursor-pointer"
+            >
+              <option value="high">Quality: High</option>
+              <option value="low">Quality: Low</option>
+            </select>
+
             <div className="h-4 w-px bg-zinc-200 mx-1" />
 
-            {/* Time of Day Lighting Presets (Daylight, Golden Hour, Twilight Glow) */}
+            {/* Time of Day Lighting Presets */}
             <div className="flex items-center bg-zinc-100/90 rounded-lg p-0.5 border border-zinc-200">
               <button
                 onClick={() => setLightingPreset('daylight')}
-                title="Alpine Daylight (Sun)"
+                title="Daylight"
+                aria-label="Daylight"
                 className={`p-1 rounded-md transition-all ${
                   lightingPreset === 'daylight' ? 'bg-white shadow-xs text-amber-600 font-bold' : 'text-zinc-500 hover:text-zinc-800'
                 }`}
@@ -837,7 +884,8 @@ export function House3DViewer({ className = '', onSelectObject }: House3DViewerP
               </button>
               <button
                 onClick={() => setLightingPreset('goldenHour')}
-                title="Golden Hour Sunset (Warm Amber)"
+                title="Golden hour (low warm sun)"
+                aria-label="Golden hour"
                 className={`p-1 rounded-md transition-all ${
                   lightingPreset === 'goldenHour' ? 'bg-white shadow-xs text-orange-600 font-bold' : 'text-zinc-500 hover:text-zinc-800'
                 }`}
@@ -846,7 +894,8 @@ export function House3DViewer({ className = '', onSelectObject }: House3DViewerP
               </button>
               <button
                 onClick={() => setLightingPreset('dusk')}
-                title="Twilight & Warm Cabin Window Glow"
+                title="Dusk (lit windows and lanterns)"
+                aria-label="Dusk"
                 className={`p-1 rounded-md transition-all ${
                   lightingPreset === 'dusk' ? 'bg-white shadow-xs text-indigo-600 font-bold' : 'text-zinc-500 hover:text-zinc-800'
                 }`}
@@ -944,6 +993,7 @@ export function House3DViewer({ className = '', onSelectObject }: House3DViewerP
                 step="0.2"
                 value={sectionOffset}
                 onChange={(e) => setSectionOffset(parseFloat(e.target.value))}
+                aria-label="Section offset"
                 className="w-16 h-1 ml-2 accent-brand-600"
               />
             )}
@@ -1005,11 +1055,11 @@ export function House3DViewer({ className = '', onSelectObject }: House3DViewerP
                 ['chimney', 'Stone Fireplace Chimney'],
                 ['porch', 'Wraparound Porch & Deck'],
                 ['railings', 'Porch Railings & Spindles'],
-                ['stairs', 'Front Grand Staircase'],
-                ['windows', 'Mullioned Windows'],
-                ['doors', 'Entry Doors'],
+                ['stairs', 'Front Staircase'],
+                ['windows', 'Windows'],
+                ['doors', 'Entry Door'],
                 ['foundation', 'Elevated Stone Piers'],
-                ['details', 'Split Firewood Cords'],
+                ['details', 'Firewood Stacks'],
               ] as [keyof HouseLayers, string][]
             ).map(([key, label]) => (
               <label
@@ -1029,14 +1079,14 @@ export function House3DViewer({ className = '', onSelectObject }: House3DViewerP
         </div>
       )}
 
-      {/* Multi-View References Drawer (Bottom Slide-Up or Floating) */}
+      {/* Reference Images Drawer */}
       {referencePanelOpen && (
         <div className="absolute bottom-16 left-4 right-4 z-30 max-h-72 bg-white/95 backdrop-blur-md rounded-2xl border border-zinc-200 p-4 shadow-xl flex flex-col gap-3">
           <div className="flex items-center justify-between pb-2 border-b border-zinc-100">
             <div className="flex items-center gap-3">
               <h4 className="text-xs font-bold text-zinc-900 flex items-center gap-1.5">
                 <ImageIcon className="h-3.5 w-3.5 text-brand-600" />
-                Multi-View Reference Images (Reconstruction Sources)
+                Reference Images (the 5 views the model is based on)
               </h4>
               <button
                 onClick={() => setIsSideBySide((v) => !v)}
@@ -1118,15 +1168,7 @@ export function House3DViewer({ className = '', onSelectObject }: House3DViewerP
               </span>
               <h3 className="text-sm font-bold text-zinc-900 mt-0.5">{selectedMeta.name}</h3>
             </div>
-            <button
-              onClick={() => {
-                if (selectedMeshRef.current && originalMaterialsRef.current.has(selectedMeshRef.current)) {
-                  selectedMeshRef.current.material = originalMaterialsRef.current.get(selectedMeshRef.current)!
-                }
-                setSelectedMeta(null)
-              }}
-              className="text-zinc-400 hover:text-zinc-600 p-1"
-            >
+            <button onClick={clearSelection} className="text-zinc-400 hover:text-zinc-600 p-1" aria-label="Close inspector">
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -1149,9 +1191,10 @@ export function House3DViewer({ className = '', onSelectObject }: House3DViewerP
               </div>
             )}
             <div>
-              <span className="text-zinc-400 font-medium">Architectural Description:</span>
+              <span className="text-zinc-400 font-medium">Description:</span>
               <p className="text-zinc-800 mt-0.5 leading-relaxed">{selectedMeta.description}</p>
             </div>
+            {selectedMeta.source && <p className="text-[10px] text-zinc-400">{selectedMeta.source}</p>}
           </div>
         </div>
       )}

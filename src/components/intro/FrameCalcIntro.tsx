@@ -118,7 +118,7 @@ export function FrameCalcIntro({ onComplete, onSkip }: FrameCalcIntroProps) {
 
   return (
     <div
-      className={`fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#080C14] text-white select-none overflow-hidden transition-opacity duration-700 ${
+      className={`fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[#080C14] text-white select-none overflow-hidden transition-opacity duration-700 ${
         isExiting ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
       role="dialog"

@@ -1,5 +1,6 @@
 import { useState, useMemo } from 'react'
 import { Link } from 'react-router-dom'
+import { assetUrl } from '../../utils/assetUrl'
 import {
   Check,
   ArrowRight,
@@ -49,7 +50,7 @@ export const BUILDING_FIGURES: BuildingFigureConfig[] = [
     badge: 'Concept 3',
     icon: Building2,
     tagline: '348M High-Rise with Diamond Diagrid, Central Shear Core & Crown Truss',
-    image: '/images/diagrid-skyscraper.jpg',
+    image: assetUrl('/images/diagrid-skyscraper.jpg'),
     defaultElement: {
       id: 'tower-diagrid-main',
       name: 'W14×90 Perimeter Diagrid Member',
@@ -69,7 +70,7 @@ export const BUILDING_FIGURES: BuildingFigureConfig[] = [
     badge: 'Mass Timber',
     icon: Building,
     tagline: '300×300mm Glulam Columns, 5-Ply CLT Floor Slabs & Rooftop Pergola',
-    image: '/images/commercial-frame.jpg',
+    image: assetUrl('/images/commercial-frame.jpg'),
     defaultElement: {
       id: 'comm-col-main',
       name: '300×300mm Mass Glulam Column (3×4 Bay)',
@@ -89,7 +90,7 @@ export const BUILDING_FIGURES: BuildingFigureConfig[] = [
     badge: 'Stick Framing',
     icon: Home,
     tagline: '2×6 Exterior Studs, 2×10 Floor Joists, Headers & Roof Gable Rafters',
-    image: '/images/residential-frame.jpg',
+    image: assetUrl('/images/residential-frame.jpg'),
     defaultElement: {
       id: 'demo-stud',
       name: '2 × 6 Common Wall Stud',
@@ -109,7 +110,7 @@ export const BUILDING_FIGURES: BuildingFigureConfig[] = [
     badge: 'Alpine Chalet',
     icon: Mountain,
     tagline: 'Steep Continuous 2×12 Rafters, Mezzanine Loft & Panoramic Glass Front',
-    image: '/images/a-frame-cabin.jpg',
+    image: assetUrl('/images/a-frame-cabin.jpg'),
     defaultElement: {
       id: 'aframe-rafter-main',
       name: '2×12 Steep Alpine A-Frame Rafter (South Slope)',
@@ -129,7 +130,7 @@ export const BUILDING_FIGURES: BuildingFigureConfig[] = [
     badge: 'Clear-Span',
     icon: Warehouse,
     tagline: '30\' Scissor Roof Trusses, Portal Columns & Overhead Roll-Up Header',
-    image: '/images/industrial-warehouse.jpg',
+    image: assetUrl('/images/industrial-warehouse.jpg'),
     defaultElement: {
       id: 'ind-truss-main',
       name: '30\' Clear-Span Scissor Roof Truss (Bottom Chord)',
@@ -149,7 +150,7 @@ export const BUILDING_FIGURES: BuildingFigureConfig[] = [
     badge: 'Parametric',
     icon: Radio,
     tagline: 'Double-Helix Hourglass Lattice, Spiral Walkway & Panoramic Sky-Deck',
-    image: '/images/observation-tower.jpg',
+    image: assetUrl('/images/observation-tower.jpg'),
     defaultElement: {
       id: 'obs-helical-main',
       name: 'Helical Glulam Diagrid Column Bay',

@@ -1,0 +1,75 @@
+/*
+ * Cut list print layout. The printable sheet is rendered into a portal on
+ * <body> (see CutListPrintView) so the app shell can be dropped from the page
+ * without touching the shared layout.
+ */
+.cutlist-print-root {
+  display: none;
+}
+
+/* Diagram label sizing is driven by the segment's own width. */
+.cutlist-seg {
+  container-type: inline-size;
+}
+.cutlist-seg > .cutlist-seg-length,
+.cutlist-seg > .cutlist-seg-role {
+  display: none;
+}
+@container (min-width: 46px) {
+  .cutlist-seg-length {
+    display: block !important;
+  }
+}
+@container (min-width: 60px) {
+  .cutlist-seg-role {
+    display: block !important;
+  }
+}
+
+@media print {
+  @page {
+    margin: 12mm;
+  }
+
+  body.cutlist-printing > #root {
+    display: none !important;
+  }
+
+  body.cutlist-printing > .cutlist-print-root {
+    display: block;
+    color: #000;
+    background: #fff;
+    font-size: 10pt;
+  }
+
+  .cutlist-print-root .cutlist-print-page {
+    break-before: page;
+    page-break-before: always;
+  }
+
+  .cutlist-print-root .cutlist-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .cutlist-print-root table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  .cutlist-print-root th,
+  .cutlist-print-root td {
+    border: 1px solid #52525b;
+    padding: 3px 6px;
+    text-align: left;
+    font-size: 9pt;
+  }
+
+  .cutlist-print-root th {
+    font-weight: 700;
+  }
+
+  .cutlist-print-root thead {
+    display: table-header-group;
+  }
+}

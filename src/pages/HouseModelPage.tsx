@@ -23,7 +23,7 @@ export function HouseModelPage() {
       const updated = {
         ...activeProject,
         updatedAt: new Date().toISOString(),
-        notes: `${activeProject.notes || ''}\n[3D House Model]: Reconstructed from 5 multi-view architectural references (Rustic Log Cabin).`,
+        notes: `${activeProject.notes || ''}\n[3D House Model]: Procedural model based on 5 reference views (Rustic Log Cabin).`,
       }
       saveProject(updated)
       showToast('3D House Model configuration saved to active project.', 'success')
@@ -40,15 +40,15 @@ export function HouseModelPage() {
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-md bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700 border border-amber-200">
               <Sparkles className="h-3.5 w-3.5 text-amber-500" />
-              Multi-View Architectural Reconstruction
+              Procedural 3D model based on 5 reference views
             </span>
-            <span className="text-xs text-zinc-400 font-medium">Three.js 3D BIM</span>
+            <span className="text-xs text-zinc-400 font-medium">Three.js viewer</span>
           </div>
           <h1 className="mt-1.5 text-2xl font-black tracking-tight text-zinc-900">
             3D House Model
           </h1>
           <p className="mt-1 text-sm text-zinc-500 max-w-2xl">
-            Interactive, inspectable 3D representation reconstructed faithfully from the 5 multi-view reference photographs of the rustic timber cabin.
+            Interactive, inspectable 3D model of the rustic timber cabin, built procedurally by eye from the 5 reference views. It is an approximation for visualisation, not a measured survey.
           </p>
         </div>
 
@@ -77,7 +77,7 @@ export function HouseModelPage() {
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         <div className="rounded-xl border border-zinc-200 bg-white p-4">
           <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">Footprint & Deck</span>
-          <p className="text-base font-extrabold text-zinc-900 mt-1">11.8m × 8.6m</p>
+          <p className="text-base font-extrabold text-zinc-900 mt-1">approx. 11.6m × 8.4m</p>
           <p className="text-[11px] text-zinc-500">Continuous 4-sided wraparound porch</p>
         </div>
 
@@ -107,10 +107,10 @@ export function HouseModelPage() {
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-base font-bold text-zinc-900">
-                Multi-View Reference Images (Reconstruction Blueprint)
+                Reference Images
               </h2>
               <p className="text-xs text-zinc-500 mt-0.5">
-                All 5 perspectives were analyzed simultaneously to produce a single, unified 3D model that explains all angles without contradiction.
+                The 5 views the 3D model is based on. Proportions and details were matched by eye, so expect differences from the images.
               </p>
             </div>
             <Button size="sm" onClick={() => setActiveTab('3d')}>
@@ -159,8 +159,8 @@ export function HouseModelPage() {
               <span>Click any component to inspect metadata</span>
             </div>
             <div className="flex items-center gap-2">
-              <span className="inline-block h-2 w-2 rounded-full bg-emerald-500" />
-              <span>Full 360° Multi-View Alignment Verified</span>
+              <span className="inline-block h-2 w-2 rounded-full bg-amber-400" />
+              <span>Approximate model: dimensions are estimates, not verified measurements</span>
             </div>
           </div>
         </div>

@@ -8,6 +8,7 @@ import {
   ClipboardList,
   Cloud,
   Download,
+  DraftingCompass,
   FolderKanban,
   HelpCircle,
   Home,
@@ -20,6 +21,7 @@ import {
   Plus,
   Printer,
   Save,
+  Scissors,
   Settings,
   ShieldAlert,
   ShieldCheck,
@@ -148,10 +150,12 @@ export function AppLayout() {
               {[
                 { to: `/projects/${activeProject.id}`, label: 'Overview', icon: LayoutDashboard, end: true },
                 { to: `/projects/${activeProject.id}/house-model`, label: '3D House Model', icon: Box },
+                { to: `/projects/${activeProject.id}/plan-takeoff`, label: 'Plan Takeoff', icon: DraftingCompass },
                 { to: `/projects/${activeProject.id}/walls`, label: 'Walls Schedule', icon: ClipboardList },
                 { to: `/projects/${activeProject.id}/openings`, label: 'Doors & Windows', icon: Package },
                 { to: `/projects/${activeProject.id}/materials`, label: 'Material Prices', icon: Settings },
                 { to: `/projects/${activeProject.id}/estimate`, label: 'Material Takeoff', icon: Calculator },
+                { to: `/projects/${activeProject.id}/cut-list`, label: 'Cut List', icon: Scissors },
                 { to: `/projects/${activeProject.id}/wizard`, label: 'Guided Wizard', icon: Sparkles },
                 { to: `/projects/${activeProject.id}/settings`, label: 'Framing Specs', icon: Layers },
               ].map(({ to, label, icon: Icon, end }) => (
@@ -458,10 +462,12 @@ export function ProjectLayout() {
 
   const projectTabs = [
     { to: `/projects/${id}`, label: 'Overview', icon: LayoutDashboard, end: true },
+    { to: `/projects/${id}/plan-takeoff`, label: 'Plan Takeoff', icon: DraftingCompass },
     { to: `/projects/${id}/walls`, label: 'Walls', icon: ClipboardList },
     { to: `/projects/${id}/openings`, label: 'Openings', icon: Package },
     { to: `/projects/${id}/materials`, label: 'Prices', icon: Settings },
     { to: `/projects/${id}/estimate`, label: 'Takeoff & Estimate', icon: Calculator },
+    { to: `/projects/${id}/cut-list`, label: 'Cut List', icon: Scissors },
     { to: `/projects/${id}/wizard`, label: 'Step-by-Step Wizard', icon: Sparkles },
     { to: `/projects/${id}/export`, label: 'Export', icon: FolderKanban },
     { to: `/projects/${id}/settings`, label: 'Settings', icon: Layers },

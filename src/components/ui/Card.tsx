@@ -7,6 +7,8 @@ export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
   title?: string
   description?: string
   action?: React.ReactNode
+  /** Heading element for `title`; use "h2" for top-level page sections. */
+  titleAs?: 'h2' | 'h3'
   variant?: 'default' | 'accent' | 'blueprint' | 'gradient-border'
 }
 
@@ -18,6 +20,7 @@ export const Card = React.forwardRef<HTMLDivElement, CardProps>(
       title,
       description,
       action,
+      titleAs: Heading = 'h2',
       variant = 'default',
       ...props
     },
@@ -27,9 +30,9 @@ export const Card = React.forwardRef<HTMLDivElement, CardProps>(
       <div
         ref={ref}
         className={cn(
-          'rounded-xl border bg-white text-zinc-900 transition-all duration-200',
+          'rounded-xl border bg-white text-zinc-900',
           variant === 'default' &&
-            'border-zinc-200/80 shadow-2xs hover:border-zinc-300',
+            'border-zinc-200 shadow-2xs',
           variant === 'accent' &&
             'border-brand-200/90 bg-brand-50/20 shadow-2xs',
           variant === 'blueprint' &&
@@ -41,21 +44,21 @@ export const Card = React.forwardRef<HTMLDivElement, CardProps>(
         {...props}
       >
         {(title || action) && (
-          <div className="flex items-start justify-between border-b border-zinc-100/90 px-5 py-4">
-            <div>
+          <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3 border-b border-zinc-100 px-4 py-4 sm:px-5">
+            <div className="min-w-0">
               {title && (
-                <h3 className="text-base font-semibold text-zinc-900 tracking-tight">
+                <Heading className="text-base font-semibold text-zinc-900 tracking-tight">
                   {title}
-                </h3>
+                </Heading>
               )}
               {description && (
-                <p className="mt-0.5 text-xs text-zinc-500">{description}</p>
+                <p className="mt-0.5 text-sm text-zinc-600">{description}</p>
               )}
             </div>
-            {action && <div>{action}</div>}
+            {action && <div className="shrink-0">{action}</div>}
           </div>
         )}
-        <div className={cn(!title && !action ? 'p-5' : 'p-5')}>{children}</div>
+        <div className="p-4 sm:p-5">{children}</div>
       </div>
     )
   },
@@ -93,7 +96,7 @@ export const CardDescription = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <p
     ref={ref}
-    className={cn('text-sm text-zinc-500', className)}
+    className={cn('text-sm text-zinc-600', className)}
     {...props}
   />
 ))

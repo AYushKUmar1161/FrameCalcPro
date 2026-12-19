@@ -20,6 +20,11 @@ export interface TakeoffWall {
   b: string
   /** Wall height in real-world inches. */
   heightIn: number
+  /**
+   * Exact length typed by the user, in real-world inches. When set it replaces
+   * the length measured from the tracing everywhere a length is used.
+   */
+  lengthOverrideIn?: number
 }
 
 export type OpeningKind = 'door' | 'window'
@@ -42,6 +47,17 @@ export interface PlanScale {
   source: 'calibration' | 'preset'
   /** Human readable description, e.g. `1/4" = 1'-0"`. */
   label: string
+  /** Length of the calibration line in plan pixels, when calibrated by hand. */
+  referencePixels?: number
+  /** Result of checking the scale against a second known dimension. */
+  check?: ScaleCheck
+}
+
+export interface ScaleCheck {
+  /** The real length the user typed for the second dimension, in inches. */
+  expectedIn: number
+  /** What that dimension measured at this scale, in inches. */
+  measuredIn: number
 }
 
 /** The undoable tracing document. All real-world lengths are stored in inches. */
@@ -85,4 +101,7 @@ export interface StoredSession {
 }
 
 /** A node that already exists, or a free point that will become one. */
-export type NodeRef = { nodeId: string } | { point: Point }
+export type NodeRef =
+  | { nodeId: string }
+  /** `splitWallId`: the point lies on that wall's body, which is split there. */
+  | { point: Point; splitWallId?: string }

@@ -1,28 +1,18 @@
-import { useEffect } from 'react'
-import { useParams } from 'react-router-dom'
 import { useProjectContext } from '../context/ProjectContext'
 import { useToast } from '../context/ToastContext'
 import { OpeningList } from '../components/openings/OpeningList'
 import type { Opening } from '../types/project'
 
 export function OpeningsPage() {
-  const { id } = useParams<{ id: string }>()
-  const { loadProject, activeProject, estimate, saveProject } = useProjectContext()
+  const { activeProject, estimate, saveProject } = useProjectContext()
   const { showToast } = useToast()
 
-  useEffect(() => {
-    if (id && (!activeProject || activeProject.id !== id)) {
-      loadProject(id)
-    }
-  }, [id, activeProject, loadProject])
-
-  if (!activeProject || !estimate) {
-    return <div className="flex items-center justify-center py-20"><p className="text-zinc-500">Loading…</p></div>
-  }
+  // ProjectLayout only renders this page once the project is loaded.
+  if (!activeProject || !estimate) return null
 
   const handleAdd = (opening: Opening) => {
     saveProject({ ...activeProject, openings: [...activeProject.openings, opening] })
-    showToast('Opening added.', 'success')
+    showToast(`Added "${opening.name}".`, 'success')
   }
 
   const handleUpdate = (opening: Opening) => {
@@ -30,15 +20,16 @@ export function OpeningsPage() {
       ...activeProject,
       openings: activeProject.openings.map((o) => (o.id === opening.id ? opening : o)),
     })
-    showToast('Opening updated.', 'success')
+    showToast(`Updated "${opening.name}".`, 'success')
   }
 
   const handleDelete = (openingId: string) => {
+    const opening = activeProject.openings.find((o) => o.id === openingId)
     saveProject({
       ...activeProject,
       openings: activeProject.openings.filter((o) => o.id !== openingId),
     })
-    showToast('Opening deleted.', 'success')
+    showToast(`Deleted "${opening?.name ?? 'opening'}".`, 'success')
   }
 
   return (
@@ -50,6 +41,7 @@ export function OpeningsPage() {
       onAdd={handleAdd}
       onUpdate={handleUpdate}
       onDelete={handleDelete}
+      wallsHref={`/projects/${activeProject.id}/walls`}
     />
   )
 }

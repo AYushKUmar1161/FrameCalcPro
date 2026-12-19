@@ -1,13 +1,15 @@
-import React, { useEffect } from 'react'
+import React, { useId, useRef } from 'react'
 import { X } from 'lucide-react'
 import { cn } from '../../lib/cn'
-import { Button } from './Button'
+import { useDialog } from '../../hooks/useDialog'
 
 export interface SheetProps {
   open: boolean
   onClose: () => void
   side?: 'left' | 'right' | 'bottom'
   title?: string
+  /** Accessible name when no visible title is shown. */
+  ariaLabel?: string
   children: React.ReactNode
   className?: string
 }
@@ -17,57 +19,61 @@ export function Sheet({
   onClose,
   side = 'left',
   title,
+  ariaLabel,
   children,
   className,
 }: SheetProps) {
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && open) onClose()
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [open, onClose])
+  const panelRef = useRef<HTMLDivElement>(null)
+  const titleId = useId()
+  useDialog(open, panelRef, onClose)
 
   if (!open) return null
 
   const sidePositions = {
     left: 'left-0 inset-y-0 w-80 max-w-[85vw]',
     right: 'right-0 inset-y-0 w-96 max-w-[90vw]',
-    bottom: 'bottom-0 inset-x-0 max-h-[85vh] rounded-t-2xl',
+    bottom: 'bottom-0 inset-x-0 max-h-[85dvh] rounded-t-2xl',
   }
 
   return (
-    <div className="fixed inset-0 z-50 overflow-hidden" role="dialog" aria-modal="true">
+    <div className="fixed inset-0 z-50 overflow-hidden">
       <div
-        className="fixed inset-0 bg-black/50 backdrop-blur-xs transition-opacity"
+        className="fixed inset-0 bg-black/50 backdrop-blur-xs"
         onClick={onClose}
         aria-hidden="true"
       />
       <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={title ? titleId : undefined}
+        aria-label={title ? undefined : ariaLabel}
+        tabIndex={-1}
         className={cn(
-          'fixed z-50 bg-white shadow-2xl flex flex-col transition-transform duration-300 ease-in-out border-zinc-200/80',
+          'fixed z-50 bg-white shadow-2xl flex flex-col border-zinc-200/80 outline-none',
           sidePositions[side],
-          side === 'left' && 'border-r animate-slide-in',
+          side === 'left' && 'border-r',
           side === 'right' && 'border-l',
           side === 'bottom' && 'border-t',
           className,
         )}
       >
         {title && (
-          <div className="flex items-center justify-between border-b border-zinc-100 px-5 py-4">
-            <h3 className="text-base font-semibold text-zinc-900">{title}</h3>
-            <Button
-              variant="ghost"
-              size="icon"
+          <div className="flex items-center justify-between border-b border-zinc-100 px-5 py-3">
+            <h2 id={titleId} className="text-base font-semibold text-zinc-900">
+              {title}
+            </h2>
+            <button
+              type="button"
               onClick={onClose}
-              className="text-zinc-400 hover:text-zinc-700"
+              className="flex h-11 w-11 items-center justify-center rounded-full text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 cursor-pointer"
               aria-label="Close"
             >
-              <X className="h-4 w-4" />
-            </Button>
+              <X className="h-5 w-5" aria-hidden="true" />
+            </button>
           </div>
         )}
-        <div className="flex-1 overflow-y-auto p-5">{children}</div>
+        <div className="flex-1 overflow-y-auto overscroll-contain p-5">{children}</div>
       </div>
     </div>
   )

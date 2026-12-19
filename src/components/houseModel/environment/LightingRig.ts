@@ -124,6 +124,11 @@ export interface LightingRig {
   practicals: THREE.Group
   /** Applies a preset. `landscape` false = neutral studio backdrop (IBL still comes from the sky). */
   apply: (preset: LightingPreset, landscape: boolean) => LightingPresetConfig
+  /**
+   * Applies an arbitrary (e.g. interpolated) configuration. Pass `environment: false` to
+   * skip the comparatively expensive IBL probe and horizon sampling for in-between frames.
+   */
+  applyConfig: (cfg: LightingPresetConfig, landscape: boolean, options?: { environment?: boolean }) => void
   setShadowMapSize: (size: number) => void
   /** Averaged horizon colour of the current sky (linear), used for fog and distant haze. */
   haze: THREE.Color
@@ -267,8 +272,13 @@ export function createLightingRig(
     }
   }
 
-  const apply = (preset: LightingPreset, landscape: boolean): LightingPresetConfig => {
-    const cfg = LIGHTING_PRESETS[preset]
+  const keyColor = new THREE.Color()
+  const applyConfig = (
+    cfg: LightingPresetConfig,
+    landscape: boolean,
+    options: { environment?: boolean } = {},
+  ): void => {
+    const updateEnvironment = options.environment !== false
     direction(cfg.skyElevation, cfg.skyAzimuth, sunDir)
     direction(cfg.keyElevation, cfg.keyAzimuth, keyDir)
 
@@ -277,15 +287,16 @@ export function createLightingRig(
     envSky.material.uniforms.showSunDisc.value = 0
     envGroundMat.color.setRGB(cfg.groundRadiance[0], cfg.groundRadiance[1], cfg.groundRadiance[2])
 
-    // Image-based lighting from the same sky
-    const next = pmrem.fromScene(envScene, 0, 1, 30000)
-    scene.environment = next.texture
+    if (updateEnvironment || !envTarget) {
+      // Image-based lighting from the same sky
+      const next = pmrem.fromScene(envScene, 0, 1, 30000)
+      scene.environment = next.texture
+      if (envTarget) envTarget.dispose()
+      envTarget = next
+      sampleHorizon()
+      fog.color.copy(haze)
+    }
     scene.environmentIntensity = cfg.environmentIntensity
-    if (envTarget) envTarget.dispose()
-    envTarget = next
-
-    sampleHorizon()
-    fog.color.copy(haze)
     fog.density = cfg.fogDensity
 
     sky.visible = landscape
@@ -298,7 +309,7 @@ export function createLightingRig(
       scene.fog = null
     }
 
-    sun.color.setHex(cfg.keyColor)
+    sun.color.copy(keyColor.setHex(cfg.keyColor))
     sun.intensity = cfg.keyIntensity
     sun.position.copy(sun.target.position).addScaledVector(keyDir, 80)
     sun.shadow.radius = cfg.shadowRadius
@@ -312,6 +323,11 @@ export function createLightingRig(
 
     renderer.toneMappingExposure = cfg.exposure
     renderer.shadowMap.needsUpdate = true
+  }
+
+  const apply = (preset: LightingPreset, landscape: boolean): LightingPresetConfig => {
+    const cfg = LIGHTING_PRESETS[preset]
+    applyConfig(cfg, landscape)
     return cfg
   }
 
@@ -330,6 +346,7 @@ export function createLightingRig(
     sun,
     practicals,
     apply,
+    applyConfig,
     setShadowMapSize,
     haze,
     dispose: () => {

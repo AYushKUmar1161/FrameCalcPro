@@ -1,7 +1,7 @@
-import React, { useEffect } from 'react'
+import React, { useId, useRef } from 'react'
 import { X } from 'lucide-react'
 import { cn } from '../../lib/cn'
-import { Button } from './Button'
+import { useDialog } from '../../hooks/useDialog'
 
 export interface ModalProps {
   open: boolean
@@ -11,15 +11,22 @@ export interface ModalProps {
   children: React.ReactNode
   footer?: React.ReactNode
   size?: 'sm' | 'md' | 'lg' | 'xl'
+  /** Use "alertdialog" for confirmations of destructive actions. */
+  role?: 'dialog' | 'alertdialog'
+  className?: string
 }
 
 const sizes = {
-  sm: 'max-w-md',
-  md: 'max-w-lg',
-  lg: 'max-w-2xl',
-  xl: 'max-w-4xl',
+  sm: 'sm:max-w-md',
+  md: 'sm:max-w-lg',
+  lg: 'sm:max-w-2xl',
+  xl: 'sm:max-w-4xl',
 }
 
+/**
+ * Accessible modal. On phones it is a bottom sheet that never exceeds the
+ * visible viewport: the body scrolls and the footer actions stay in view.
+ */
 export function Modal({
   open,
   onClose,
@@ -28,58 +35,64 @@ export function Modal({
   children,
   footer,
   size = 'md',
+  role = 'dialog',
+  className,
 }: ModalProps) {
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && open) onClose()
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [open, onClose])
+  const panelRef = useRef<HTMLDivElement>(null)
+  const titleId = useId()
+  const descriptionId = useId()
+  useDialog(open, panelRef, onClose)
 
   if (!open) return null
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="modal-title"
-    >
+    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
       <div
-        className="fixed inset-0 bg-black/60 backdrop-blur-xs transition-opacity"
+        className="absolute inset-0 bg-black/60 backdrop-blur-xs"
         onClick={onClose}
         aria-hidden="true"
       />
       <div
+        ref={panelRef}
+        role={role}
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={description ? descriptionId : undefined}
+        tabIndex={-1}
         style={{ colorScheme: 'light' }}
         className={cn(
-          'relative w-full my-8 rounded-2xl bg-white shadow-2xl border border-zinc-200/80 overflow-hidden transform transition-all',
+          'relative flex w-full flex-col bg-white shadow-2xl border border-zinc-200/80 outline-none',
+          'max-h-[calc(100dvh-1.5rem)] rounded-t-2xl sm:max-h-[min(calc(100dvh-2rem),48rem)] sm:rounded-2xl',
+          'animate-fade-in',
           sizes[size],
+          className,
         )}
       >
-        <div className="flex items-start justify-between border-b border-zinc-100 px-6 py-5">
-          <div>
-            <h2 id="modal-title" className="text-lg font-bold text-zinc-900 tracking-tight">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-zinc-100 px-4 py-4 sm:px-6">
+          <div className="min-w-0">
+            <h2 id={titleId} className="text-lg font-bold text-zinc-900 tracking-tight break-words">
               {title}
             </h2>
             {description && (
-              <p className="mt-1 text-xs text-zinc-500">{description}</p>
+              <p id={descriptionId} className="mt-1 text-sm text-zinc-600">
+                {description}
+              </p>
             )}
           </div>
-          <Button
-            variant="ghost"
-            size="icon"
+          <button
+            type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="text-zinc-400 hover:text-zinc-700 -mr-2 -mt-1 rounded-full"
+            className="-mr-2 -mt-1.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 cursor-pointer"
           >
-            <X className="h-4 w-4" />
-          </Button>
+            <X className="h-5 w-5" aria-hidden="true" />
+          </button>
         </div>
-        <div className="px-6 py-5 max-h-[calc(85vh-130px)] overflow-y-auto">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-6">
+          {children}
+        </div>
         {footer && (
-          <div className="flex items-center justify-end gap-2.5 border-t border-zinc-100 bg-zinc-50/60 px-6 py-4">
+          <div className="flex shrink-0 flex-col-reverse gap-2.5 border-t border-zinc-100 bg-zinc-50 px-4 pt-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:flex-row sm:items-center sm:justify-end sm:rounded-b-2xl sm:px-6 [&>*]:w-full sm:[&>*]:w-auto">
             {footer}
           </div>
         )}

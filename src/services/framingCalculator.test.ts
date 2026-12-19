@@ -262,3 +262,163 @@ describe('Framing Calculator', () => {
     expect(categorySum + estimate.miscHardware).toBeCloseTo(estimate.estimatedTotal, 2)
   })
 })
+
+describe('Framing Calculator — unit handling', () => {
+  const FT_PER_M = 1 / 0.3048
+
+  function imperialHouse(): Project {
+    return createMockProject({
+      walls: [
+        { id: 'a', name: 'A', length: 40, height: 8 },
+        { id: 'b', name: 'B', length: 30, height: 8 },
+      ],
+      openings: [
+        { id: 'o1', type: 'door', name: 'Door', wallId: 'a', width: 36, height: 80, quantity: 1, headerSize: '2x8' },
+        { id: 'o2', type: 'window', name: 'Window', wallId: 'b', width: 48, height: 48, quantity: 2, headerSize: '2x6' },
+      ],
+    })
+  }
+
+  /** The same building entered in metres and millimetres. */
+  function metricHouse(): Project {
+    const imp = imperialHouse()
+    return {
+      ...imp,
+      measurementSystem: 'metric',
+      walls: imp.walls.map((w) => ({ ...w, length: w.length / FT_PER_M, height: w.height / FT_PER_M })),
+      openings: imp.openings.map((o) => ({ ...o, width: o.width * 25.4, height: o.height * 25.4 })),
+    }
+  }
+
+  it('keeps the demo-sized imperial estimate unchanged', () => {
+    const project = createMockProject({
+      walls: [
+        { id: 'n', name: 'North', length: 40, height: 8 },
+        { id: 's', name: 'South', length: 40, height: 8 },
+        { id: 'e', name: 'East', length: 30, height: 8 },
+        { id: 'w', name: 'West', length: 30, height: 8 },
+      ],
+      openings: [
+        { id: '1', type: 'door', name: 'Front', wallId: 'n', width: 36, height: 80, quantity: 1, headerSize: '2x8' },
+        { id: '2', type: 'door', name: 'Back', wallId: 's', width: 36, height: 80, quantity: 1, headerSize: '2x8' },
+        { id: '3', type: 'window', name: 'Living', wallId: 'n', width: 48, height: 48, quantity: 1, headerSize: '2x6' },
+        { id: '4', type: 'window', name: 'Bed', wallId: 'e', width: 36, height: 48, quantity: 1, headerSize: '2x6' },
+      ],
+    })
+    const est = calculateFramingEstimate(project)
+    expect(est.studBreakdown.totalRequired).toBe(150)
+    expect(est.studBreakdown.totalWithWaste).toBe(165)
+    expect(est.plateBreakdown.totalLinearFeet).toBe(420)
+    expect(est.plateBreakdown.totalWithWaste).toBe(47)
+    expect(est.subtotal).toBe(171680)
+    expect(est.estimatedTotal).toBe(175180)
+  })
+
+  it('gives a metric project the same quantities and cost as its imperial twin', () => {
+    const imp = calculateFramingEstimate(imperialHouse())
+    const met = calculateFramingEstimate(metricHouse())
+
+    expect(met.studBreakdown).toEqual(imp.studBreakdown)
+    expect(met.plateBreakdown.bottomBoardsRequired).toBe(imp.plateBreakdown.bottomBoardsRequired)
+    expect(met.plateBreakdown.topBoardsRequired).toBe(imp.plateBreakdown.topBoardsRequired)
+    expect(met.plateBreakdown.totalWithWaste).toBe(imp.plateBreakdown.totalWithWaste)
+    expect(met.blocking.boardsRequired).toBe(imp.blocking.boardsRequired)
+    expect(met.blocking.linearFeet).toBeCloseTo(imp.blocking.linearFeet, 1)
+    expect(met.fasteners.estimatedPounds).toBeCloseTo(imp.fasteners.estimatedPounds, 1)
+    expect(met.sheathing?.sheetsWithWaste).toBe(imp.sheathing?.sheetsWithWaste)
+    expect(met.headerBreakdowns.map((h) => h.boardsWithWaste)).toEqual(
+      imp.headerBreakdowns.map((h) => h.boardsWithWaste),
+    )
+    expect(met.estimatedTotal).toBeCloseTo(imp.estimatedTotal, 2)
+  })
+
+  it('divides feet by the board length for metric walls (regression: metres were divided by feet)', () => {
+    // 30.48 m of wall is exactly 100 ft: 10 bottom-plate boards at 10 ft, not ceil(30.48 / 10) = 4.
+    const project = createMockProject({
+      measurementSystem: 'metric',
+      walls: [{ id: 'm', name: 'Long wall', length: 30.48, height: 2.4384 }],
+    })
+    const est = calculateFramingEstimate(project)
+    expect(est.plateBreakdown.bottomBoardsRequired).toBe(10)
+    expect(est.plateBreakdown.topBoardsRequired).toBe(20)
+    expect(est.blocking.boardsRequired).toBe(10)
+    expect(est.blocking.linearFeet).toBeCloseTo(100, 2)
+  })
+
+  it('reports metric geometry in both the project unit and feet', () => {
+    const project = createMockProject({
+      measurementSystem: 'metric',
+      walls: [{ id: 'm', name: 'Wall', length: 3.6, height: 2.4 }],
+    })
+    const { geometry, plateBreakdown, materialLines } = calculateFramingEstimate(project)
+    expect(geometry.totalWallLength).toBe(3.6)
+    expect(geometry.totalWallLengthFt).toBeCloseTo(11.81, 2)
+    expect(geometry.totalWallAreaDisplay).toBeCloseTo(8.64, 2)
+    expect(geometry.totalWallArea).toBeCloseTo(93, 0)
+    // Plate lengths stay in the project unit (the cut list reconciles in metres).
+    expect(plateBreakdown.totalLinearFeet).toBeCloseTo(10.8, 6)
+    // Material lines always carry feet.
+    expect(materialLines.find((l) => l.id === 'line-plate-bottom')?.linearFeet).toBeCloseTo(11.81, 2)
+  })
+
+  it('leaves imperial geometry fields equal to the entered values', () => {
+    const { geometry } = calculateFramingEstimate(imperialHouse())
+    expect(geometry.totalWallLength).toBe(70)
+    expect(geometry.totalWallLengthFt).toBe(70)
+    expect(geometry.totalWallAreaDisplay).toBe(geometry.totalWallArea)
+  })
+
+  it('ignores openings whose wall was removed, in studs, headers and sheathing alike', () => {
+    const base = imperialHouse()
+    const withOrphan: Project = {
+      ...base,
+      openings: [
+        ...base.openings,
+        { id: 'ghost', type: 'door', name: 'Ghost', wallId: 'deleted-wall', width: 72, height: 80, quantity: 3, headerSize: 'lvl' },
+      ],
+    }
+    const a = calculateFramingEstimate(base)
+    const b = calculateFramingEstimate(withOrphan)
+    expect(b.estimatedTotal).toBe(a.estimatedTotal)
+    expect(b.headerBreakdowns).toEqual(a.headerBreakdowns)
+    expect(b.sheathing).toEqual(a.sheathing)
+    expect(b.geometry.openingCount).toBe(a.geometry.openingCount)
+  })
+
+  it('falls back to 16 in spacing when a custom spacing is zero, negative or not a number', () => {
+    const walls: Wall[] = [{ id: 'w', name: 'W', length: 16, height: 8 }]
+    const at16 = calculateFramingEstimate(createMockProject({ walls })).studBreakdown.baseStuds
+    for (const bad of [0, -4, Number.NaN]) {
+      const est = calculateFramingEstimate(
+        createMockProject({
+          walls,
+          settings: { ...DEFAULT_FRAMING_SETTINGS, studSpacing: 'custom', customStudSpacing: bad },
+        }),
+      )
+      expect(est.studBreakdown.baseStuds).toBe(at16)
+    }
+  })
+
+  it('makes every takeoff row multiply out: order quantity × unit cost = line total', () => {
+    const est = calculateFramingEstimate(imperialHouse())
+    for (const line of est.materialLines) {
+      expect(line.totalCost).toBeCloseTo(line.quantityWithWaste * line.unitCost, 2)
+    }
+    const fasteners = est.materialLines.find((l) => l.id === 'line-fasteners')
+    expect(fasteners?.unitCost).toBe(getDefaultMaterialPrices().fasteners)
+    expect(fasteners?.quantityWithWaste).toBe(est.fasteners.estimatedPoundsWithWaste)
+    const sum = est.materialLines.reduce((t, l) => t + l.totalCost, 0)
+    expect(est.subtotal).toBeCloseTo(sum, 2)
+    expect(est.estimatedTotal).toBeCloseTo(sum + est.miscHardware, 2)
+  })
+
+  it('describes assumptions in millimetres for metric projects', () => {
+    const { assumptions } = calculateFramingEstimate(metricHouse())
+    expect(assumptions.studSpacing).toContain('406 mm')
+    expect(assumptions.standardBoardLength).toContain('3.05 m')
+    expect(assumptions.roughOpeningAllowance).toContain('76 mm')
+    const imperial = calculateFramingEstimate(imperialHouse()).assumptions
+    expect(imperial.studSpacing).toBe('16" on center')
+    expect(imperial.standardBoardLength).toBe('10 ft')
+  })
+})

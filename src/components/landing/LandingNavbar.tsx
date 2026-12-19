@@ -1,313 +1,264 @@
-import { useState, useEffect } from 'react'
-import { Link } from 'react-router-dom'
-import { ArrowRight, LogOut, Menu, X } from 'lucide-react'
-import { Button } from '../ui/Button'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Link, useLocation } from 'react-router-dom'
+import { ArrowRight, Menu, X } from 'lucide-react'
 import { BrandLogo } from '../ui/BrandLogo'
 import { useAuth } from '../../context/AuthContext'
-import { useToast } from '../../context/ToastContext'
+import { isSupabaseConfigured } from '../../services/supabaseClient'
+import { BUTTON_PRIMARY, BUTTON_SECONDARY, DEMO_PROJECT_PATH, ESTIMATOR_PATH } from './ui'
+
+const SECTION_LINKS = [
+  { hash: '#features', label: 'Features' },
+  { hash: '#plan-takeoff', label: 'Plan Takeoff' },
+  { hash: '#cut-list', label: 'Cut List' },
+  { hash: '#how-it-works', label: 'How it works' },
+]
+
+const DESKTOP_LINK =
+  'inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-medium text-zinc-300 transition-colors hover:bg-white/5 hover:text-white'
+const MOBILE_LINK =
+  'flex min-h-12 items-center rounded-xl px-4 text-base font-medium text-zinc-100 transition-colors hover:bg-white/5'
+const COMPACT = '!min-h-11 !px-4 !text-sm'
+const TEXT_BUTTON =
+  'inline-flex min-h-11 cursor-pointer items-center rounded-lg px-3 text-sm font-medium text-zinc-200 transition-colors hover:bg-white/5 hover:text-white'
+
+const FOCUSABLE = 'a[href], button:not([disabled])'
 
 export function LandingNavbar() {
   const { user, openAuthModal, signOut } = useAuth()
-  const { showToast } = useToast()
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const location = useLocation()
+  // Account controls only exist when cloud sync is genuinely configured.
+  const cloud = isSupabaseConfigured()
+  // The menu is open only for the location it was opened on, so any navigation
+  // (route or in-page anchor) closes it.
+  const [openAt, setOpenAt] = useState<string | null>(null)
+  const open = openAt === location.key
   const [scrolled, setScrolled] = useState(false)
+  const headerRef = useRef<HTMLElement>(null)
+  const toggleRef = useRef<HTMLButtonElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
 
-  useEffect(() => {
-    const handleScroll = () => setScrolled(window.scrollY > 12)
-    window.addEventListener('scroll', handleScroll, { passive: true })
-    return () => window.removeEventListener('scroll', handleScroll)
+  const close = useCallback((returnFocus = false) => {
+    setOpenAt(null)
+    if (returnFocus) toggleRef.current?.focus()
   }, [])
 
-  const handleSignOut = async () => {
-    await signOut()
-    showToast('Logged out successfully.', 'info')
-  }
+  useEffect(() => {
+    const onScroll = (): void => setScrolled(window.scrollY > 8)
+    onScroll()
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [])
 
-  const userDisplayName =
-    user?.user_metadata?.full_name || user?.email?.split('@')[0] || 'Estimator'
-  const userInitials = userDisplayName
-    .split(' ')
-    .map((n: string) => n[0])
-    .join('')
-    .substring(0, 2)
-    .toUpperCase()
+  // While open: lock page scroll, make the rest of the page inert, trap focus, close on Escape.
+  useEffect(() => {
+    if (!open) return
+    const header = headerRef.current
+    if (!header) return
+
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const siblings = Array.from(header.parentElement?.children ?? []).filter(
+      (el): el is HTMLElement => el !== header && el instanceof HTMLElement && !el.hasAttribute('inert'),
+    )
+    siblings.forEach((el) => el.setAttribute('inert', ''))
+
+    panelRef.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus()
+
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        close(true)
+        return
+      }
+      if (event.key !== 'Tab') return
+      const items = Array.from(header.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+        (el) => el.getClientRects().length > 0,
+      )
+      if (items.length === 0) return
+      const first = items[0]
+      const last = items[items.length - 1]
+      const active = document.activeElement
+      if (event.shiftKey && (active === first || !header.contains(active))) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && (active === last || !header.contains(active))) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+
+    // The menu only exists below the desktop breakpoint.
+    const desktop = window.matchMedia('(min-width: 1024px)')
+    const onDesktop = (): void => {
+      if (desktop.matches) setOpenAt(null)
+    }
+    desktop.addEventListener('change', onDesktop)
+
+    return () => {
+      document.body.style.overflow = previousOverflow
+      siblings.forEach((el) => el.removeAttribute('inert'))
+      document.removeEventListener('keydown', onKeyDown)
+      desktop.removeEventListener('change', onDesktop)
+    }
+  }, [open, close])
+
+  const primaryLabel = cloud ? 'Start an estimate' : 'Open the estimator'
 
   return (
     <header
-      className={`sticky top-0 z-50 w-full transition-all duration-300 select-none ${
-        scrolled
-          ? 'h-[76px] bg-[#080C14]/95 border-b border-zinc-800/90 shadow-2xl backdrop-blur-xl'
-          : 'h-[84px] bg-[#080C14]/80 border-b border-zinc-800/60 backdrop-blur-md'
+      ref={headerRef}
+      className={`sticky top-0 z-50 h-16 w-full border-b transition-colors duration-200 ${
+        scrolled || open ? 'border-white/10 bg-[#080C14]' : 'border-transparent bg-[#080C14]/85 backdrop-blur-md'
       }`}
     >
-      {/* Full-width inner container with generous desktop padding */}
-      <div className="h-full w-full px-4 sm:px-8 lg:px-14 xl:px-16 flex items-center justify-between">
-        {/* ── LEFT: Logo (theme="dark") ── */}
-        <BrandLogo to="/" theme="dark" size="md" />
+      <div className="mx-auto flex h-full w-full max-w-6xl items-center justify-between gap-4 px-5 sm:px-8">
+        <div className="flex [&>a]:min-h-11">
+          <BrandLogo to="/" theme="dark" size="md" showSubtitle={false} />
+        </div>
 
-        {/* ── CENTER: Navigation links (desktop lg+) ── */}
-        <nav className="hidden lg:flex items-center gap-1" aria-label="Main navigation">
-          <a
-            href="/"
-            className="relative px-3.5 py-2 text-sm font-medium text-zinc-300 hover:text-white transition-colors rounded-lg hover:bg-white/5"
-          >
-            Home
-          </a>
-          <a
-            href="#features"
-            className="relative px-3.5 py-2 text-sm font-medium text-zinc-300 hover:text-white transition-colors rounded-lg hover:bg-white/5"
-          >
-            Features
-          </a>
-          <a
-            href="#how-it-works"
-            className="relative px-3.5 py-2 text-sm font-medium text-zinc-300 hover:text-white transition-colors rounded-lg hover:bg-white/5"
-          >
-            How It Works
-          </a>
-          <a
-            href="#3d-visualizer"
-            className="relative px-3.5 py-2 text-sm font-medium text-zinc-300 hover:text-white transition-colors rounded-lg hover:bg-white/5"
-          >
-            3D Visualizer
-          </a>
-          <a
-            href="#projects"
-            className="relative px-3.5 py-2 text-sm font-medium text-zinc-300 hover:text-white transition-colors rounded-lg hover:bg-white/5"
-          >
-            Projects
-          </a>
-          <Link
-            to="/calculator"
-            className="relative px-3.5 py-2 text-sm font-medium text-zinc-300 hover:text-white transition-colors rounded-lg hover:bg-white/5"
-          >
-            Estimator
+        <nav className="hidden items-center gap-1 lg:flex" aria-label="Main">
+          {SECTION_LINKS.map((item) => (
+            <Link key={item.hash} to={{ pathname: '/', hash: item.hash }} className={DESKTOP_LINK}>
+              {item.label}
+            </Link>
+          ))}
+          <Link to={DEMO_PROJECT_PATH} className={DESKTOP_LINK}>
+            Demo project
           </Link>
-          <a
-            href="#contact"
-            className="relative px-3.5 py-2 text-sm font-medium text-zinc-300 hover:text-white transition-colors rounded-lg hover:bg-white/5"
-          >
-            Contact
-          </a>
         </nav>
 
-        {/* ── RIGHT: Action buttons ── */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          {user ? (
-            /* Logged in state on desktop */
-            <div className="hidden sm:flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => openAuthModal('signin')}
-                className="flex items-center gap-2 px-3 py-1.5 rounded-xl border border-zinc-700/90 bg-zinc-900/90 text-xs font-semibold text-zinc-200 hover:border-brand-500 hover:text-white transition-all cursor-pointer shadow-xs"
-                title="View Profile & Workspace"
-              >
-                <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-gradient-to-tr from-brand-500 to-amber-400 text-white font-bold text-[10px]">
-                  {userInitials}
-                </div>
-                <span className="max-w-[110px] truncate">{userDisplayName}</span>
-              </button>
-
-              <Link to="/dashboard">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="text-zinc-300 hover:text-white hover:bg-white/5 text-xs font-medium px-3"
-                >
-                  Dashboard
-                </Button>
-              </Link>
-
-              <button
-                type="button"
-                onClick={handleSignOut}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
-                title="Log Out of FrameCalcPro"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">Log Out</span>
-              </button>
-            </div>
-          ) : (
-            /* Logged out state on desktop */
-            <div className="hidden sm:flex items-center gap-2">
-              <Button
-                variant="ghost"
-                size="md"
-                onClick={() => openAuthModal('signin')}
-                className="!text-white hover:!text-white !bg-white/5 hover:!bg-white/10 !border !border-white/25 hover:!border-white/50 font-medium text-sm px-3.5 rounded-lg transition-colors cursor-pointer"
-              >
-                Sign In
-              </Button>
-
-              <Button
-                variant="secondary"
-                size="md"
-                onClick={() => openAuthModal('signup')}
-                className="!bg-white !text-zinc-900 hover:!bg-zinc-100 font-semibold text-sm px-4 !border !border-white/20 shadow-xs hover:shadow-sm rounded-lg transition-all duration-150 cursor-pointer active:scale-[0.98]"
-              >
-                Create Account
-              </Button>
+        <div className="flex shrink-0 items-center gap-2">
+          {cloud && (
+            <div className="hidden items-center gap-1 lg:flex">
+              {user ? (
+                <>
+                  <Link to="/dashboard" className={DESKTOP_LINK}>
+                    Dashboard
+                  </Link>
+                  <button type="button" onClick={() => void signOut()} className={TEXT_BUTTON}>
+                    Sign out
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button type="button" onClick={() => openAuthModal('signin')} className={TEXT_BUTTON}>
+                    Sign in
+                  </button>
+                  <div className="hidden xl:block">
+                    <button
+                      type="button"
+                      onClick={() => openAuthModal('signup')}
+                      className={`${BUTTON_SECONDARY} ${COMPACT} cursor-pointer`}
+                    >
+                      Create account
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           )}
 
-          <Link to="/calculator">
-            <Button
-              variant="gradient"
-              size="md"
-              className="px-4 sm:px-5 font-bold text-white text-sm flex items-center gap-1.5 sm:gap-2 shadow-lg shadow-brand-500/25 hover:shadow-brand-500/40 hover:brightness-105"
-            >
-              <span>Estimator</span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Button>
-          </Link>
+          <div className="hidden sm:block">
+            <Link to={ESTIMATOR_PATH} className={`${BUTTON_PRIMARY} ${COMPACT}`}>
+              {primaryLabel}
+              <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+            </Link>
+          </div>
 
-          {/* Hamburger (mobile + tablet < lg) */}
           <button
+            ref={toggleRef}
             type="button"
-            onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-            className="lg:hidden p-2 text-zinc-300 hover:text-white hover:bg-zinc-800/80 rounded-lg transition-colors cursor-pointer"
-            aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-            aria-expanded={mobileMenuOpen}
+            onClick={() => setOpenAt(open ? null : location.key)}
+            className="-mr-2 inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-lg text-zinc-200 transition-colors hover:bg-white/5 hover:text-white lg:hidden"
+            aria-label={open ? 'Close menu' : 'Open menu'}
+            aria-expanded={open}
+            aria-controls="landing-menu"
           >
-            {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            {open ? <X className="h-6 w-6" aria-hidden="true" /> : <Menu className="h-6 w-6" aria-hidden="true" />}
           </button>
         </div>
       </div>
 
-      {/* ── Mobile Dropdown Drawer ── */}
-      {mobileMenuOpen && (
-        <div className="lg:hidden absolute top-full left-0 right-0 border-b border-zinc-800 bg-[#090E17]/98 backdrop-blur-xl px-5 py-6 shadow-2xl animate-fade-in z-50">
-          <nav className="flex flex-col gap-1 text-sm font-medium text-zinc-300" aria-label="Mobile navigation">
-            <a
-              href="/"
-              onClick={() => setMobileMenuOpen(false)}
-              className="rounded-xl px-4 py-3 hover:bg-zinc-800/60 hover:text-white transition-colors"
-            >
-              Home
-            </a>
-            <a
-              href="#features"
-              onClick={() => setMobileMenuOpen(false)}
-              className="rounded-xl px-4 py-3 hover:bg-zinc-800/60 hover:text-white transition-colors"
-            >
-              Features
-            </a>
-            <a
-              href="#how-it-works"
-              onClick={() => setMobileMenuOpen(false)}
-              className="rounded-xl px-4 py-3 hover:bg-zinc-800/60 hover:text-white transition-colors"
-            >
-              How It Works
-            </a>
-            <a
-              href="#3d-visualizer"
-              onClick={() => setMobileMenuOpen(false)}
-              className="rounded-xl px-4 py-3 hover:bg-zinc-800/60 hover:text-white transition-colors"
-            >
-              3D Visualizer
-            </a>
-            <a
-              href="#projects"
-              onClick={() => setMobileMenuOpen(false)}
-              className="rounded-xl px-4 py-3 hover:bg-zinc-800/60 hover:text-white transition-colors"
-            >
-              Projects
-            </a>
-            <Link
-              to="/calculator"
-              onClick={() => setMobileMenuOpen(false)}
-              className="rounded-xl px-4 py-3 hover:bg-zinc-800/60 hover:text-white transition-colors"
-            >
-              Step-by-Step Estimator
-            </Link>
-            <a
-              href="#contact"
-              onClick={() => setMobileMenuOpen(false)}
-              className="rounded-xl px-4 py-3 hover:bg-zinc-800/60 hover:text-white transition-colors"
-            >
-              Contact / Request RFP
-            </a>
-          </nav>
+      {open && (
+        <div
+          ref={panelRef}
+          id="landing-menu"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu"
+          className="fixed inset-x-0 bottom-0 top-16 overflow-y-auto overscroll-contain border-t border-white/10 bg-[#080C14] lg:hidden"
+        >
+          <div className="mx-auto flex min-h-full w-full max-w-6xl flex-col px-5 pb-8 pt-4 sm:px-8">
+            <nav aria-label="Main">
+              <ul className="space-y-1">
+                {SECTION_LINKS.map((item) => (
+                  <li key={item.hash}>
+                    <Link to={{ pathname: '/', hash: item.hash }} onClick={() => close()} className={MOBILE_LINK}>
+                      {item.label}
+                    </Link>
+                  </li>
+                ))}
+                <li>
+                  <Link to={{ pathname: '/', hash: '#scope' }} onClick={() => close()} className={MOBILE_LINK}>
+                    Scope and limits
+                  </Link>
+                </li>
+              </ul>
+            </nav>
 
-          {user ? (
-            /* Logged in state on mobile */
-            <div className="mt-4 pt-4 border-t border-zinc-800 space-y-3">
-              <div className="flex items-center justify-between px-2">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-tr from-brand-500 to-amber-400 text-white font-bold text-xs shrink-0">
-                    {userInitials}
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-white truncate">{userDisplayName}</p>
-                    <p className="text-[10px] text-zinc-400 truncate">{user.email}</p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setMobileMenuOpen(false)
-                    await handleSignOut()
-                  }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/10 text-rose-400 text-xs font-semibold hover:bg-rose-500/20 transition-colors cursor-pointer shrink-0"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  <span>Log Out</span>
-                </button>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <Button
-                  variant="outline"
-                  onClick={() => {
-                    setMobileMenuOpen(false)
-                    openAuthModal('signin')
-                  }}
-                  className="w-full text-zinc-200 bg-zinc-900 border-zinc-700 justify-center text-xs"
-                >
-                  Account Profile
-                </Button>
-                <Link to="/dashboard" onClick={() => setMobileMenuOpen(false)}>
-                  <Button variant="outline" className="w-full text-white bg-zinc-800/80 border-zinc-600 justify-center text-xs">
-                    Dashboard
-                  </Button>
-                </Link>
-              </div>
-            </div>
-          ) : (
-            /* Logged out state on mobile */
-            <div className="mt-4 pt-4 border-t border-zinc-800 flex flex-col gap-2.5">
-              <div className="grid grid-cols-2 gap-2">
-                <Button
-                  variant="ghost"
-                  onClick={() => {
-                    setMobileMenuOpen(false)
-                    openAuthModal('signin')
-                  }}
-                  className="w-full !text-white !bg-white/5 hover:!bg-white/10 !border !border-white/25 hover:!border-white/50 justify-center text-xs font-medium cursor-pointer rounded-lg py-2 transition-colors"
-                >
-                  Sign In
-                </Button>
-                <Button
-                  variant="secondary"
-                  onClick={() => {
-                    setMobileMenuOpen(false)
-                    openAuthModal('signup')
-                  }}
-                  className="w-full !text-zinc-900 !bg-white hover:!bg-zinc-100 !border !border-white/20 shadow-xs justify-center text-xs font-semibold cursor-pointer rounded-lg py-2 transition-colors active:scale-[0.98]"
-                >
-                  Create Account
-                </Button>
-              </div>
-
-              <Link to="/calculator" onClick={() => setMobileMenuOpen(false)}>
-                <Button variant="gradient" className="w-full text-white justify-center shadow-lg shadow-brand-500/30">
-                  Launch Estimator
-                  <ArrowRight className="h-4 w-4" />
-                </Button>
+            <div className="mt-6 flex flex-col gap-3 border-t border-white/10 pt-6">
+              <Link to={ESTIMATOR_PATH} onClick={() => close()} className={`${BUTTON_PRIMARY} w-full`}>
+                {primaryLabel}
+                <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
               </Link>
+              <Link to={DEMO_PROJECT_PATH} onClick={() => close()} className={`${BUTTON_SECONDARY} w-full`}>
+                Open the demo project
+              </Link>
+
+              {cloud &&
+                (user ? (
+                  <div className="mt-2 grid grid-cols-2 gap-3">
+                    <Link to="/dashboard" onClick={() => close()} className={`${BUTTON_SECONDARY} w-full`}>
+                      Dashboard
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        close()
+                        void signOut()
+                      }}
+                      className={`${BUTTON_SECONDARY} w-full cursor-pointer`}
+                    >
+                      Sign out
+                    </button>
+                  </div>
+                ) : (
+                  <div className="mt-2 grid grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        close()
+                        openAuthModal('signin')
+                      }}
+                      className={`${BUTTON_SECONDARY} w-full cursor-pointer`}
+                    >
+                      Sign in
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        close()
+                        openAuthModal('signup')
+                      }}
+                      className={`${BUTTON_SECONDARY} w-full cursor-pointer`}
+                    >
+                      Create account
+                    </button>
+                  </div>
+                ))}
             </div>
-          )}
+          </div>
         </div>
       )}
     </header>

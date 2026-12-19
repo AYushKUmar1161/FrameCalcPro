@@ -33,7 +33,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     (message: string, type: ToastType = 'info') => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`
       setToasts((prev) => [...prev, { id, message, type }])
-      setTimeout(() => dismissToast(id), 4000)
+      // Errors stay up longer: they usually need reading twice.
+      setTimeout(() => dismissToast(id), type === 'error' ? 8000 : 4500)
     },
     [dismissToast],
   )
@@ -45,6 +46,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   )
 }
 
+// eslint-disable-next-line react/only-export-components -- hook lives beside its provider
 export function useToast(): ToastContextValue {
   const ctx = useContext(ToastContext)
   if (!ctx) throw new Error('useToast must be used within ToastProvider')

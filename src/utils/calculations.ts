@@ -1,3 +1,5 @@
+import { formatMoney } from './currency'
+
 export function safeNumber(value: number, fallback = 0): number {
   if (!Number.isFinite(value) || Number.isNaN(value)) return fallback
   return value
@@ -12,7 +14,8 @@ export function applyWaste(required: number, wastePercentage: number): number {
 
 export function ceilDiv(numerator: number, denominator: number): number {
   if (denominator <= 0) return 0
-  return Math.ceil(numerator / denominator)
+  // Small tolerance absorbs floating-point noise from unit conversion.
+  return Math.ceil(numerator / denominator - 1e-9) || 0
 }
 
 export function boardPurchaseQty(
@@ -32,14 +35,12 @@ export function sum(numbers: number[]): number {
   return numbers.reduce((acc, n) => acc + safeNumber(n), 0)
 }
 
+/**
+ * Formats an amount in the workspace currency (see `utils/currency.ts`).
+ * The currency is a display unit: no conversion is applied.
+ */
 export function formatCurrency(value: number): string {
-  const safe = safeNumber(value)
-  return new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: 'INR',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(safe)
+  return formatMoney(safeNumber(value))
 }
 
 export function formatNumber(value: number, decimals = 0): string {

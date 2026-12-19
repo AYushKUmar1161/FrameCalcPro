@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useId } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { cn } from '../../lib/cn'
 
@@ -17,14 +17,15 @@ export interface SelectProps
 
 export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
   ({ label, error, hint, options, className, id, ...props }, ref) => {
-    const selectId = id ?? (label ? label.toLowerCase().replace(/\s+/g, '-') : undefined)
+    const generatedId = useId()
+    const selectId = id ?? generatedId
 
     return (
       <div className="space-y-1.5 w-full text-left">
         {label && (
           <label
             htmlFor={selectId}
-            className="block text-xs font-medium uppercase tracking-wider text-zinc-600"
+            className="block text-sm font-medium text-zinc-700"
           >
             {label}
           </label>
@@ -34,12 +35,15 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
             ref={ref}
             id={selectId}
             className={cn(
-              'w-full appearance-none rounded-lg border border-zinc-200 bg-white px-3 py-2 pr-9 text-sm text-zinc-900 transition-all duration-150',
-              'focus:border-brand-500 focus:outline-hidden focus:ring-3 focus:ring-brand-500/15',
-              'disabled:bg-zinc-50 disabled:text-zinc-400 disabled:cursor-not-allowed',
-              error && 'border-rose-400 focus:border-rose-500 focus:ring-rose-500/15 text-rose-900',
+              'w-full min-h-11 sm:min-h-10 appearance-none rounded-lg border border-zinc-300 bg-white px-3 py-2 pr-9 text-base sm:text-sm text-zinc-900 transition-colors duration-150',
+              'focus:border-brand-600 focus:outline-hidden focus:ring-3 focus:ring-brand-500/25',
+              'disabled:bg-zinc-100 disabled:text-zinc-500 disabled:cursor-not-allowed',
+              error && 'border-rose-600 focus:border-rose-600 focus:ring-rose-500/25',
               className,
             )}
+            style={{ colorScheme: 'light', ...props.style }}
+            aria-invalid={!!error}
+            aria-describedby={error ? `${selectId}-error` : hint ? `${selectId}-hint` : undefined}
             {...props}
           >
             {options.map((opt) => (
@@ -48,17 +52,17 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
               </option>
             ))}
           </select>
-          <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-2.5 text-zinc-400">
-            <ChevronDown className="h-4 w-4" />
+          <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-2.5 text-zinc-600">
+            <ChevronDown className="h-4 w-4" aria-hidden="true" />
           </div>
         </div>
         {hint && !error && (
-          <p id={`${selectId}-hint`} className="text-xs text-zinc-500">
+          <p id={`${selectId}-hint`} className="text-sm text-zinc-600">
             {hint}
           </p>
         )}
         {error && (
-          <p id={`${selectId}-error`} className="text-xs font-medium text-rose-600" role="alert">
+          <p id={`${selectId}-error`} className="text-sm font-medium text-rose-700" role="alert">
             {error}
           </p>
         )}

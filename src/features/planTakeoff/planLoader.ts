@@ -6,6 +6,8 @@ export type PlanLoadErrorCode =
   | 'corrupt'
   | 'password'
   | 'too-large'
+  | 'engine'
+  | 'timeout'
   | 'failed'
 
 const ERROR_MESSAGES: Record<PlanLoadErrorCode, string> = {
@@ -14,6 +16,10 @@ const ERROR_MESSAGES: Record<PlanLoadErrorCode, string> = {
   password:
     'This PDF is password-protected. Remove the password (or print it to a new PDF) and open it again.',
   'too-large': 'That file is too large to open in the browser (limit 150 MB).',
+  engine:
+    'The PDF reader could not start in this browser (it needs a recent version of Chrome, Edge, Firefox or Safari). Export the plan page as a PNG or JPG and open that instead.',
+  timeout:
+    'The PDF took too long to open. Export the plan page as a PNG or JPG and open that instead.',
   failed: 'The plan could not be rendered. Try exporting it as a PNG or a smaller PDF.',
 }
 
@@ -142,6 +148,43 @@ function errorName(error: unknown): string {
     : ''
 }
 
+/** How long a PDF may take to open or to render one page before we give up. */
+export const PDF_TIMEOUT_MS = 45_000
+
+/** Rejects with a `PlanLoadError` when `work` has not settled after `ms`. */
+export function withTimeout<T>(
+  work: Promise<T>,
+  ms: number,
+  code: PlanLoadErrorCode = 'timeout',
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const handle = setTimeout(() => reject(new PlanLoadError(code)), ms)
+    work.then(
+      (value) => {
+        clearTimeout(handle)
+        resolve(value)
+      },
+      (error: unknown) => {
+        clearTimeout(handle)
+        reject(error)
+      },
+    )
+  })
+}
+
+/** Maps a pdf.js failure onto the message the user should see. */
+export function classifyPdfError(error: unknown): PlanLoadErrorCode {
+  if (error instanceof PlanLoadError) return error.code
+  const name = errorName(error)
+  if (name === 'PasswordException') return 'password'
+  if (name === 'InvalidPDFException' || name === 'FormatError') return 'corrupt'
+  if (name === 'MissingPDFException' || name === 'UnexpectedResponseException') return 'corrupt'
+  // Anything else while the document is opening means pdf.js itself (or its
+  // worker) could not run: a syntax or type error in an older browser.
+  if (name === 'SyntaxError' || name === 'TypeError' || name === 'ReferenceError') return 'engine'
+  return 'failed'
+}
+
 /**
  * Opens a PDF with pdf.js. The library is imported dynamically so it ships as
  * its own chunk and is only downloaded when a PDF is actually opened.
@@ -149,24 +192,28 @@ function errorName(error: unknown): string {
 export async function openPdfPlan(file: File): Promise<PdfPlan> {
   if (file.size > MAX_FILE_BYTES) throw new PlanLoadError('too-large')
 
-  const pdfjs = await import('pdfjs-dist')
-  pdfjs.GlobalWorkerOptions.workerSrc = new URL(
-    'pdfjs-dist/build/pdf.worker.min.mjs',
-    import.meta.url,
-  ).toString()
+  let pdfjs: typeof import('pdfjs-dist')
+  try {
+    pdfjs = await import('pdfjs-dist')
+    pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+      'pdfjs-dist/build/pdf.worker.min.mjs',
+      import.meta.url,
+    ).toString()
+  } catch {
+    // The library targets recent browsers; older ones fail to parse it.
+    throw new PlanLoadError('engine')
+  }
 
   const data = new Uint8Array(await file.arrayBuffer())
-  const task = pdfjs.getDocument({ data })
+  let task: ReturnType<typeof pdfjs.getDocument>
   let pdf: Awaited<typeof task.promise>
   try {
-    pdf = await task.promise
+    task = pdfjs.getDocument({ data })
+    // A password-protected file calls back for a password; without a handler
+    // pdf.js rejects with PasswordException, which is what we want.
+    pdf = await withTimeout(task.promise, PDF_TIMEOUT_MS, 'engine')
   } catch (error) {
-    const name = errorName(error)
-    if (name === 'PasswordException') throw new PlanLoadError('password')
-    if (name === 'InvalidPDFException' || name === 'FormatError') {
-      throw new PlanLoadError('corrupt')
-    }
-    throw new PlanLoadError('failed')
+    throw new PlanLoadError(classifyPdfError(error))
   }
 
   const renderPage = async (pageNumber: number): Promise<LoadedPlan> => {
@@ -182,7 +229,17 @@ export async function openPdfPlan(file: File): Promise<PdfPlan> {
       if (!context) throw new PlanLoadError('failed')
       context.fillStyle = '#ffffff'
       context.fillRect(0, 0, canvas.width, canvas.height)
-      await page.render({ canvas, canvasContext: context, viewport }).promise
+      // `print` intent draws straight through. The default `display` intent
+      // yields to requestAnimationFrame between chunks, which never fires in
+      // a background or occluded tab and would leave the page stuck on
+      // "Rendering PDF…".
+      const renderTask = page.render({ canvas, canvasContext: context, viewport, intent: 'print' })
+      try {
+        await withTimeout(renderTask.promise, PDF_TIMEOUT_MS)
+      } catch (error) {
+        renderTask.cancel()
+        throw error
+      }
       const blob = await canvasToBlob(canvas, 'image/png')
       const meta: PlanMeta = {
         kind: 'pdf',

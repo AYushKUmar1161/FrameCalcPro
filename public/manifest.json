@@ -1,12 +1,12 @@
 {
-  "name": "FrameCalcPro - Framing Material Estimator",
+  "name": "FrameCalcPro - Framing Takeoff and Cost Estimator",
   "short_name": "FrameCalcPro",
-  "description": "Fast, accurate framing material takeoffs and cost estimates for contractors and builders",
+  "description": "Wood-framing material takeoff, cost estimate and cut list. An estimating aid, not a structural design tool.",
   "start_url": ".",
   "display": "standalone",
-  "background_color": "#0F1115",
+  "background_color": "#080C14",
   "theme_color": "#FF5F6D",
-  "orientation": "portrait-primary",
+  "orientation": "any",
   "icons": [
     {
       "src": "icon-192.png",

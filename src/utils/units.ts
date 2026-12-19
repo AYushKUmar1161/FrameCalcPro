@@ -96,3 +96,59 @@ export function inchesToSmallDisplayLength(
   if (system === 'imperial') return inches
   return inches * MM_PER_INCH
 }
+
+/** Wall-scale length (ft or m) to feet. */
+export function lengthToFeet(value: number, system: MeasurementSystem): number {
+  return lengthToInches(value, system) / INCHES_PER_FOOT
+}
+
+/** Feet to the project's wall-scale unit (ft or m). */
+export function feetToDisplayLength(feet: number, system: MeasurementSystem): number {
+  return inchesToDisplayLength(feet * INCHES_PER_FOOT, system)
+}
+
+/** "35.4 LF" for imperial projects, "10.8 m" for metric ones. Input is feet. */
+export function formatLinear(
+  feet: number,
+  system: MeasurementSystem,
+  decimals = 1,
+): string {
+  const value = feetToDisplayLength(feet, system)
+  const text = new Intl.NumberFormat('en-US', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  }).format(Number.isFinite(value) ? value : 0)
+  return system === 'imperial' ? `${text} LF` : `${text} m`
+}
+
+/** Label for a running-length column: "LF" or "m". */
+export function getLinearUnitLabel(system: MeasurementSystem): string {
+  return system === 'imperial' ? 'LF' : 'm'
+}
+
+/** A length given in inches, shown in the project's small unit: `36"` or `914 mm`. */
+export function formatSmallLength(inches: number, system: MeasurementSystem): string {
+  if (system === 'imperial') {
+    const rounded = Math.round(inches * 10) / 10
+    return `${rounded}"`
+  }
+  return `${Math.round(inches * MM_PER_INCH)} mm`
+}
+
+/** Stud spacing label: `16" O.C.` or `406 mm O.C.` (spacing is stored in inches). */
+export function formatStudSpacing(inches: number, system: MeasurementSystem): string {
+  return `${formatSmallLength(inches, system)} O.C.`
+}
+
+/** Board length label (stored in feet): `10 ft` or `3.05 m`. */
+export function formatBoardLength(feet: number, system: MeasurementSystem): string {
+  if (system === 'imperial') return `${feet} ft`
+  return `${(feet / FEET_PER_METER).toFixed(2)} m`
+}
+
+/** Sensible starting values for new walls and openings in each system. */
+export function getDimensionDefaults(system: MeasurementSystem) {
+  return system === 'imperial'
+    ? { wallHeight: 8, doorWidth: 36, doorHeight: 80, windowWidth: 48, windowHeight: 48 }
+    : { wallHeight: 2.4, doorWidth: 900, doorHeight: 2030, windowWidth: 1200, windowHeight: 1200 }
+}

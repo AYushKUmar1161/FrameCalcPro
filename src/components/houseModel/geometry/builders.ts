@@ -383,6 +383,28 @@ export interface Placement {
   rotation?: readonly [number, number, number]
   matrix?: THREE.Matrix4
   tint?: Tint
+  /** Overrides the piece pivot (defaults to the centre of the placed geometry). */
+  pivot?: readonly [number, number, number]
+}
+
+/** Name of the per-vertex attribute holding the centre of the piece a vertex belongs to. */
+export const PIECE_PIVOT_ATTRIBUTE = 'piecePivot'
+
+const _box = new THREE.Box3()
+const _centre = new THREE.Vector3()
+
+/** Tags every vertex with its piece's centre so merged parts can still be animated one by one. */
+function writePiecePivot(geo: THREE.BufferGeometry, pivot?: readonly [number, number, number]): void {
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute
+  if (pivot) _centre.set(pivot[0], pivot[1], pivot[2])
+  else _box.setFromBufferAttribute(pos).getCenter(_centre)
+  const data = new Float32Array(pos.count * 3)
+  for (let i = 0; i < pos.count; i++) {
+    data[i * 3] = _centre.x
+    data[i * 3 + 1] = _centre.y
+    data[i * 3 + 2] = _centre.z
+  }
+  geo.setAttribute(PIECE_PIVOT_ATTRIBUTE, new THREE.BufferAttribute(data, 3))
 }
 
 const _m = new THREE.Matrix4()
@@ -409,6 +431,7 @@ export class PartBatch {
       _m.compose(_p.set(p[0], p[1], p[2]), _q, _s)
       geo.applyMatrix4(_m)
     }
+    writePiecePivot(geo, placement.pivot)
     let list = this.buckets.get(material)
     if (!list) {
       list = []
@@ -429,7 +452,10 @@ export class PartBatch {
     this.add(log.body, bodyMaterial, { ...placement, matrix })
     if (log.caps) {
       const t = placement.tint ?? WHITE
-      this.add(log.caps, capMaterial, { ...placement, matrix, tint: [t[0] * 0.98, t[1] * 0.98, t[2] * 0.98] })
+      // end grain belongs to the same piece as the log body
+      const pv = log.body.getAttribute(PIECE_PIVOT_ATTRIBUTE)
+      const pivot: [number, number, number] = [pv.getX(0), pv.getY(0), pv.getZ(0)]
+      this.add(log.caps, capMaterial, { ...placement, matrix, pivot, tint: [t[0] * 0.98, t[1] * 0.98, t[2] * 0.98] })
     }
     return this
   }

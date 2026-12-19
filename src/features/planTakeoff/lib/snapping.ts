@@ -89,6 +89,27 @@ export function nearestSegment(
 }
 
 /**
+ * Where the line through `from`→`through` crosses the segment a→b, or null
+ * when they are parallel or the crossing is outside the segment.
+ */
+export function rayThroughSegment(
+  from: Point,
+  through: Point,
+  a: Point,
+  b: Point,
+): Point | null {
+  const rx = through.x - from.x
+  const ry = through.y - from.y
+  const sx = b.x - a.x
+  const sy = b.y - a.y
+  const denominator = rx * sy - ry * sx
+  if (Math.abs(denominator) < 1e-9) return null
+  const u = ((a.x - from.x) * ry - (a.y - from.y) * rx) / denominator
+  if (u < 0 || u > 1) return null
+  return { x: a.x + sx * u, y: a.y + sy * u }
+}
+
+/**
  * Resolves where a click or drag should land. Priority: an existing endpoint
  * (which is also how a loop is closed), then the angle constraint, then the
  * face of an existing wall, otherwise the raw point.
@@ -123,6 +144,15 @@ export function snapPoint(input: SnapInput): SnapResult {
           point: { x: onNode.x, y: onNode.y },
           kind: 'node',
           nodeId: onNode.id,
+        }
+      }
+      // A constrained line that reaches an existing wall stops on it, so an
+      // interior wall drawn square to an outside wall makes a true junction.
+      const onWall = nearestSegment(point, segments, tolerance, excludeSegmentIds)
+      if (onWall) {
+        const crossing = rayThroughSegment(anchor, point, onWall.segment.a, onWall.segment.b)
+        if (crossing && distance(crossing, point) <= tolerance * 2) {
+          return { point: crossing, kind: 'wall', wallId: onWall.segment.id }
         }
       }
       return { point, kind: 'angle' }

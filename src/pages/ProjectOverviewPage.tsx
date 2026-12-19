@@ -1,180 +1,228 @@
-import { useEffect } from 'react'
-import { Link, useParams } from 'react-router-dom'
-import {
-  Calculator,
-  ClipboardList,
-  IndianRupee,
-  Package,
-  Ruler,
-  Layers,
-  Box,
-} from 'lucide-react'
+import { Link, useNavigate } from 'react-router-dom'
+import { ArrowRight, Check, Copy, MoreHorizontal, Trash2 } from 'lucide-react'
 import { useProjectContext } from '../context/ProjectContext'
-import { formatCurrency } from '../utils/calculations'
+import { formatCurrency, formatNumber } from '../utils/calculations'
 import { ResultsDashboard } from '../components/dashboard/ResultsDashboard'
-import { Button } from '../components/ui/Button'
-import { PROPERTY_TYPES } from '../data/propertyTypes'
+import { Badge } from '../components/ui/Badge'
+import { Card } from '../components/ui/Card'
+import { Dropdown } from '../components/ui/Dropdown'
+import { PageHeader } from '../components/ui/PageHeader'
+import { useProjectActions } from '../components/projects/useProjectActions'
+import { formatProjectTypeLabel } from '../services/exportService'
+import { getDefaultMaterialPrices } from '../data/defaultPrices'
+import { countLabel, formatDate, studSpacingLabel, unitSystemLabel } from '../utils/projectDisplay'
+import { cn } from '../lib/cn'
+import type { MaterialPrices } from '../types/project'
+
+const primaryLink =
+  'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-zinc-900 px-4 text-sm font-semibold text-white hover:bg-zinc-800 sm:min-h-10'
+const secondaryLink =
+  'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-zinc-300 bg-white px-4 text-sm font-semibold text-zinc-900 hover:bg-zinc-50 sm:min-h-10'
 
 export function ProjectOverviewPage() {
-  const { id } = useParams<{ id: string }>()
-  const { loadProject, activeProject, estimate } = useProjectContext()
+  const { activeProject, estimate, copyProject } = useProjectContext()
+  const navigate = useNavigate()
+  const { requestDelete, dialog } = useProjectActions({
+    onDeleted: () => navigate('/projects', { replace: true }),
+  })
 
-  useEffect(() => {
-    if (id && (!activeProject || activeProject.id !== id)) {
-      loadProject(id)
-    }
-  }, [id, activeProject, loadProject])
+  // ProjectLayout only renders this page once the project is loaded.
+  if (!activeProject || !estimate) return null
 
-  if (!activeProject || !estimate) {
-    return (
-      <div className="flex items-center justify-center py-20">
-        <p className="text-zinc-500">Loading project…</p>
-      </div>
-    )
-  }
+  const base = `/projects/${activeProject.id}`
+  const hasWalls = activeProject.walls.length > 0
+  const hasOpenings = activeProject.openings.length > 0
+  const defaults = getDefaultMaterialPrices()
+  const pricesEdited = (Object.keys(defaults) as (keyof MaterialPrices)[]).some(
+    (key) => activeProject.materialPrices[key] !== defaults[key],
+  )
 
-  const quickLinks = [
-    { to: 'house-model', icon: Box, label: '3D House Model', count: null, color: 'text-amber-600 bg-amber-50' },
-    { to: 'walls', icon: Ruler, label: 'Walls', count: activeProject.walls.length, color: 'text-blue-600 bg-blue-50' },
-    { to: 'openings', icon: Package, label: 'Openings', count: activeProject.openings.length, color: 'text-purple-600 bg-purple-50' },
-    { to: 'materials', icon: Layers, label: 'Prices', count: null, color: 'text-green-600 bg-green-50' },
-    { to: 'estimate', icon: Calculator, label: 'Estimate', count: null, color: 'text-brand-600 bg-brand-50' },
-    { to: 'export', icon: ClipboardList, label: 'Export', count: null, color: 'text-zinc-600 bg-zinc-100' },
+  const steps = [
+    {
+      to: `${base}/walls`,
+      title: 'Add the walls',
+      detail: hasWalls ? countLabel(activeProject.walls.length, 'wall') + ' entered' : 'Length and height of each wall',
+      done: hasWalls,
+    },
+    {
+      to: `${base}/openings`,
+      title: 'Add doors and windows',
+      detail: hasOpenings
+        ? countLabel(activeProject.openings.length, 'opening') + ' entered'
+        : 'Optional. Each one adds a header and extra studs',
+      done: hasOpenings,
+    },
+    {
+      to: `${base}/materials`,
+      title: 'Check the prices',
+      detail: pricesEdited ? 'Prices edited for this project' : 'Still using the placeholder prices',
+      done: pricesEdited,
+    },
+    {
+      to: `${base}/estimate`,
+      title: 'Review the estimate',
+      detail: hasWalls ? `${formatCurrency(estimate.estimatedTotal)} estimated` : 'Available once there is a wall',
+      done: false,
+    },
   ]
+  const nextStep = steps.find((s) => !s.done) ?? steps[steps.length - 1]
+
+  const topLines = [...estimate.materialLines].sort((a, b) => b.totalCost - a.totalCost).slice(0, 5)
 
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-start justify-between">
-        <div>
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <h1 className="text-2xl font-bold text-zinc-900">{activeProject.name}</h1>
-            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-coral-500/10 text-coral-600 border border-coral-500/20">
-              {PROPERTY_TYPES.find((p) => p.id === activeProject.projectType)?.title || activeProject.projectType}
-            </span>
-            {activeProject.propertyConfig?.multiFamilyUnits && (
-              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-zinc-100 text-zinc-700 border border-zinc-200">
-                {activeProject.propertyConfig.multiFamilyUnits} Units
-              </span>
+    <div className="space-y-6 sm:space-y-8">
+      <PageHeader
+        title={activeProject.name}
+        description={
+          <>
+            {formatProjectTypeLabel(activeProject)} · {unitSystemLabel(activeProject)} units · Studs at{' '}
+            {studSpacingLabel(activeProject)} · Last changed {formatDate(activeProject.updatedAt)}
+          </>
+        }
+        actions={
+          <>
+            {hasWalls ? (
+              <Link to={`${base}/estimate`} className={primaryLink}>
+                View estimate
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Link>
+            ) : (
+              <Link to={`${base}/walls`} className={primaryLink}>
+                Add walls
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Link>
             )}
-            {activeProject.propertyConfig?.remodelScope && (
-              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-zinc-100 text-zinc-700 border border-zinc-200 capitalize">
-                {activeProject.propertyConfig.remodelScope} Scope
-              </span>
-            )}
-            {activeProject.propertyConfig?.garageDoorOpening && (
-              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-zinc-100 text-zinc-700 border border-zinc-200">
-                Garage Door: {activeProject.propertyConfig.garageDoorOpening}
-              </span>
-            )}
-          </div>
-          <p className="mt-1 text-sm text-zinc-500 capitalize">
-            {activeProject.measurementSystem} · Updated {new Date(activeProject.updatedAt).toLocaleDateString()}
-          </p>
-          {activeProject.notes && (
-            <p className="mt-1 text-sm text-zinc-600 italic">{activeProject.notes}</p>
-          )}
-        </div>
-        <div className="flex items-center gap-2">
-          <Link to="house-model">
-            <Button variant="secondary">
-              <Box className="h-4 w-4" /> 3D House Model
-            </Button>
-          </Link>
-          <Link to="estimate">
-            <Button>
-              <IndianRupee className="h-4 w-4" /> View Estimate
-            </Button>
-          </Link>
-        </div>
-      </div>
+            <Dropdown
+              align="right"
+              trigger={
+                <span className={cn(secondaryLink, 'px-3')}>
+                  <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                  <span className="sr-only sm:not-sr-only">Project actions</span>
+                </span>
+              }
+              items={[
+                {
+                  id: 'duplicate',
+                  label: 'Duplicate project',
+                  icon: <Copy className="h-4 w-4" aria-hidden="true" />,
+                  onClick: () => {
+                    const copy = copyProject(activeProject.id)
+                    if (copy) navigate(`/projects/${copy.id}`)
+                  },
+                },
+                {
+                  id: 'delete',
+                  label: 'Delete project…',
+                  icon: <Trash2 className="h-4 w-4" aria-hidden="true" />,
+                  destructive: true,
+                  onClick: () => requestDelete(activeProject),
+                },
+              ]}
+            />
+          </>
+        }
+      />
 
-      {/* 3D House Model Multi-View Reconstruction Showcase Card */}
-      <div className="rounded-2xl border border-brand-200 bg-gradient-to-r from-brand-500/10 via-amber-500/5 to-white p-5 flex flex-wrap items-center justify-between gap-4 shadow-xs">
-        <div className="flex items-center gap-3.5">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-500 text-white shadow-xs shrink-0">
-            <Box className="h-6 w-6" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h3 className="text-base font-bold text-zinc-900">3D House Model (Multi-View Reconstruction)</h3>
-              <span className="rounded-full bg-brand-500 px-2 py-0.5 text-[10px] font-extrabold text-white">NEW</span>
-            </div>
-            <p className="text-xs text-zinc-600 mt-0.5 max-w-xl">
-              Inspect an interactive, high-fidelity 3D architectural model of the rustic timber cabin reconstructed faithfully from all 5 reference views.
-            </p>
-          </div>
-        </div>
-        <Link to="house-model">
-          <Button size="sm">
-            <Box className="h-4 w-4" /> Open 3D House Viewer
-          </Button>
-        </Link>
-      </div>
+      {activeProject.notes.trim() !== '' && (
+        <p className="max-w-3xl whitespace-pre-line rounded-xl border border-zinc-200 bg-white p-4 text-sm leading-relaxed text-zinc-700 break-words">
+          {activeProject.notes}
+        </p>
+      )}
 
-      {/* Results Dashboard with 8 Core Metrics */}
-      <ResultsDashboard project={activeProject} estimate={estimate} />
+      <Card title="Steps" description="Work through these in order, or jump to any tab above.">
+        <ol className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+          {steps.map((step, index) => {
+            const isNext = step === nextStep
+            return (
+              <li key={step.to}>
+                <Link
+                  to={step.to}
+                  aria-current={isNext ? 'step' : undefined}
+                  className={cn(
+                    'flex h-full min-h-[4.5rem] items-start gap-3 rounded-xl border p-3.5 transition-colors',
+                    isNext ? 'border-zinc-900 bg-white ring-1 ring-zinc-900' : 'border-zinc-200 bg-white hover:border-zinc-400',
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-sm font-semibold tabular-nums',
+                      step.done ? 'bg-emerald-700 text-white' : isNext ? 'bg-zinc-900 text-white' : 'bg-zinc-100 text-zinc-700',
+                    )}
+                    aria-hidden="true"
+                  >
+                    {step.done ? <Check className="h-4 w-4" strokeWidth={3} /> : index + 1}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="flex flex-wrap items-center gap-2 text-sm font-semibold text-zinc-900">
+                      {step.title}
+                      {step.done && <span className="sr-only">(done)</span>}
+                      {isNext && <Badge variant="brand">Next</Badge>}
+                    </span>
+                    <span className="mt-0.5 block text-sm text-zinc-600 tabular-nums">{step.detail}</span>
+                  </span>
+                </Link>
+              </li>
+            )
+          })}
+        </ol>
+      </Card>
 
-      {/* Quick Nav */}
-      <div className="grid gap-3 grid-cols-3 sm:grid-cols-6">
-        {quickLinks.map(({ to, icon: Icon, label, count, color }) => (
-          <Link
-            key={to}
-            to={to}
-            className="flex flex-col items-center gap-2 rounded-lg border border-zinc-200 bg-white p-4 text-center hover:border-brand-300 hover:shadow-sm transition-all"
+      {hasWalls && (
+        <>
+          <ResultsDashboard project={activeProject} estimate={estimate} />
+
+          <Card
+            title="Largest costs"
+            action={
+              <Link
+                to={`${base}/estimate`}
+                className="inline-flex min-h-11 items-center text-sm font-semibold text-brand-800 underline-offset-4 hover:underline sm:min-h-0"
+              >
+                Full material list
+              </Link>
+            }
           >
-            <div className={`flex h-9 w-9 items-center justify-center rounded-lg ${color}`}>
-              <Icon className="h-4 w-4" />
-            </div>
-            <span className="text-xs font-medium text-zinc-700">{label}</span>
-            {count !== null && (
-              <span className="text-xs text-zinc-400">{count}</span>
-            )}
-          </Link>
-        ))}
-      </div>
-
-      {/* Material breakdown summary */}
-      {estimate.materialLines.length > 0 && (
-        <div className="rounded-lg border border-zinc-200 bg-white p-5">
-          <h2 className="mb-4 text-base font-semibold text-zinc-900">Material Summary</h2>
-          <div className="space-y-2">
-            {estimate.materialLines.slice(0, 5).map((line) => (
-              <div key={line.id} className="flex items-center justify-between py-1.5 border-b border-zinc-50 last:border-0">
-                <div>
-                  <span className="text-sm font-medium text-zinc-800">{line.material}</span>
-                  <span className="ml-2 text-xs text-zinc-400">{line.category}</span>
-                </div>
-                <div className="text-right">
-                  <span className="text-sm font-semibold text-zinc-900">{formatCurrency(line.totalCost)}</span>
-                  <span className="ml-2 text-xs text-zinc-400">×{line.quantityWithWaste}</span>
-                </div>
-              </div>
-            ))}
-            {estimate.materialLines.length > 5 && (
-              <p className="text-xs text-zinc-400 text-center pt-1">
-                + {estimate.materialLines.length - 5} more items · <Link to="estimate" className="text-brand-600 hover:underline">View full estimate</Link>
-              </p>
-            )}
-          </div>
-          <div className="mt-4 flex items-center justify-between border-t border-zinc-200 pt-3">
-            <span className="text-sm font-semibold text-zinc-700">Estimated Total</span>
-            <span className="text-lg font-bold text-brand-600">{formatCurrency(estimate.estimatedTotal)}</span>
-          </div>
-        </div>
+            <table className="w-full text-sm">
+              <caption className="sr-only">The five most expensive lines of the estimate</caption>
+              <thead>
+                <tr className="border-b border-zinc-200 text-left text-zinc-600">
+                  <th scope="col" className="py-2 pr-3 font-medium">Material</th>
+                  <th scope="col" className="px-3 py-2 text-right font-medium">Order qty</th>
+                  <th scope="col" className="py-2 pl-3 text-right font-medium">Cost</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-100">
+                {topLines.map((line) => (
+                  <tr key={line.id}>
+                    <th scope="row" className="py-2 pr-3 text-left font-normal">
+                      <span className="block font-medium text-zinc-900 break-words">{line.material}</span>
+                      <span className="block text-zinc-600 break-words">{line.size}</span>
+                    </th>
+                    <td className="px-3 py-2 text-right align-top tabular-nums text-zinc-700">
+                      {formatNumber(line.quantityWithWaste, Number.isInteger(line.quantityWithWaste) ? 0 : 2)}
+                    </td>
+                    <td className="py-2 pl-3 text-right align-top font-semibold tabular-nums text-zinc-900 whitespace-nowrap">
+                      {formatCurrency(line.totalCost)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="border-t border-zinc-200">
+                  <th scope="row" colSpan={2} className="py-2.5 pr-3 text-left font-semibold text-zinc-900">
+                    Estimated total, all {estimate.materialLines.length} lines and misc hardware
+                  </th>
+                  <td className="py-2.5 pl-3 text-right font-bold tabular-nums text-zinc-900 whitespace-nowrap">
+                    {formatCurrency(estimate.estimatedTotal)}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </Card>
+        </>
       )}
 
-      {/* Empty state guide */}
-      {activeProject.walls.length === 0 && (
-        <div className="rounded-lg border border-dashed border-zinc-300 bg-zinc-50 p-8 text-center">
-          <Ruler className="mx-auto h-8 w-8 text-zinc-400 mb-3" />
-          <h3 className="text-base font-semibold text-zinc-700">Start by adding walls</h3>
-          <p className="mt-1 text-sm text-zinc-500">Add your wall dimensions to generate a complete material estimate.</p>
-          <Link to="walls" className="mt-4 inline-block">
-            <Button>Add Walls</Button>
-          </Link>
-        </div>
-      )}
+      {dialog}
     </div>
   )
 }

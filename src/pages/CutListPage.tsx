@@ -11,7 +11,7 @@ import { EmptyState } from '../components/ui/EmptyState'
 import { Tabs } from '../components/ui/Tabs'
 import type { FramingEstimate } from '../types/estimate'
 import type { Project } from '../types/project'
-import { CutListPrintView } from '../features/cutlist/components/CutListPrintView'
+import { CutListPrintView, type CutListPrintMode } from '../features/cutlist/components/CutListPrintView'
 import { CutListSettingsCard } from '../features/cutlist/components/CutListSettingsCard'
 import { CutListSummary } from '../features/cutlist/components/CutListSummary'
 import { CuttingDiagrams } from '../features/cutlist/components/CuttingDiagrams'
@@ -20,7 +20,7 @@ import { WallTickets } from '../features/cutlist/components/WallTickets'
 import { useCutListSettings } from '../features/cutlist/hooks/useCutListSettings'
 import { CUT_LIST_LIMITS, exportCutListCsv, exportCutListPdf } from '../features/cutlist/lib/exportCutList'
 import { CUT_LIST_ASSUMPTIONS } from '../features/cutlist/lib/pieces'
-import { buildCutListPlan } from '../features/cutlist/lib/plan'
+import { buildCutListPlan, suggestStockPrice } from '../features/cutlist/lib/plan'
 import '../features/cutlist/cutlist.css'
 
 type ViewId = 'diagrams' | 'shopping' | 'tickets'
@@ -32,6 +32,7 @@ function CutListContent({ project, estimate }: { project: Project; estimate: Fra
   const { settings, update, reset, isCustomised } = useCutListSettings(project)
   const [view, setView] = useState<ViewId>('diagrams')
   const [printing, setPrinting] = useState(false)
+  const [printMode, setPrintMode] = useState<CutListPrintMode>('full')
   const system = project.measurementSystem
 
   const plan = useMemo(() => buildCutListPlan(project, estimate, settings), [project, estimate, settings])
@@ -45,6 +46,7 @@ function CutListContent({ project, estimate }: { project: Project; estimate: Fra
     const after = () => {
       document.body.classList.remove(PRINTING_CLASS)
       setPrinting(false)
+      setPrintMode('full')
     }
     window.addEventListener('beforeprint', before)
     window.addEventListener('afterprint', after)
@@ -54,6 +56,12 @@ function CutListContent({ project, estimate }: { project: Project; estimate: Fra
       document.body.classList.remove(PRINTING_CLASS)
     }
   }, [])
+
+  const print = (mode: CutListPrintMode) => {
+    // Commit the mode before the browser snapshots the page for printing.
+    flushSync(() => setPrintMode(mode))
+    window.print()
+  }
 
   const handlePdf = () => {
     try {
@@ -86,21 +94,21 @@ function CutListContent({ project, estimate }: { project: Project; estimate: Fra
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-xl font-bold text-zinc-900">Cut List &amp; Lumber Order</h1>
-          <p className="mt-1 max-w-2xl text-sm text-zinc-500">
+          <p className="mt-1 max-w-2xl text-sm text-zinc-600">
             Which stock boards to buy and how to cut each one, for {project.walls.length} wall
             {project.walls.length !== 1 ? 's' : ''} and {project.openings.length} opening
             {project.openings.length !== 1 ? 's' : ''}.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" size="sm" onClick={() => window.print()}>
-            <Printer className="h-4 w-4" /> Print
+        <div className="grid w-full grid-cols-3 gap-2 sm:flex sm:w-auto sm:flex-wrap">
+          <Button variant="secondary" className="h-11 px-3 sm:h-9" onClick={() => print('full')}>
+            <Printer className="h-4 w-4" aria-hidden="true" /> Print
           </Button>
-          <Button variant="secondary" size="sm" onClick={handleCsv}>
-            <Download className="h-4 w-4" /> CSV Cut List
+          <Button variant="secondary" className="h-11 px-3 sm:h-9" onClick={handleCsv} aria-label="Download the cut list as CSV">
+            <Download className="h-4 w-4" aria-hidden="true" /> CSV
           </Button>
-          <Button size="sm" onClick={handlePdf}>
-            <FileText className="h-4 w-4" /> Export PDF
+          <Button className="h-11 px-3 sm:h-9" onClick={handlePdf} aria-label="Download the cut list as PDF">
+            <FileText className="h-4 w-4" aria-hidden="true" /> PDF
           </Button>
         </div>
       </div>
@@ -134,6 +142,7 @@ function CutListContent({ project, estimate }: { project: Project; estimate: Fra
         system={system}
         uncountedPieces={plan.reconciliation.uncountedPieces}
         isCustomised={isCustomised}
+        suggestPrice={(size, lengthIn) => suggestStockPrice(size, lengthIn, project)}
         onChange={update}
         onReset={reset}
       />
@@ -145,16 +154,23 @@ function CutListContent({ project, estimate }: { project: Project; estimate: Fra
             <CuttingDiagrams plan={plan} walls={project.walls} kerfIn={settings.kerfIn} system={system} />
           )}
           {view === 'shopping' && <ShoppingListTable plan={plan} system={system} />}
-          {view === 'tickets' && <WallTickets tickets={plan.tickets} system={system} />}
+          {view === 'tickets' && (
+            <WallTickets
+              projectId={project.id}
+              tickets={plan.tickets}
+              system={system}
+              onPrint={() => print('tickets')}
+            />
+          )}
         </div>
       </div>
 
       <details className="group rounded-xl border border-zinc-200/80 bg-white">
-        <summary className="cursor-pointer list-none rounded-xl px-5 py-4 text-sm font-semibold text-zinc-900 select-none">
-          <span className="mr-2 inline-block text-zinc-400 transition-transform group-open:rotate-90">›</span>
+        <summary className="flex min-h-11 cursor-pointer list-none items-center rounded-xl px-5 py-3 text-sm font-semibold text-zinc-900 select-none">
+          <span className="mr-2 inline-block text-zinc-500 transition-transform group-open:rotate-90 motion-reduce:transition-none" aria-hidden="true">›</span>
           Assumptions and limits
         </summary>
-        <div className="space-y-4 border-t border-zinc-100 px-5 py-4 text-xs leading-relaxed text-zinc-600">
+        <div className="space-y-4 border-t border-zinc-100 px-5 py-4 text-sm leading-relaxed text-zinc-700">
           <div>
             <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-500">Framing assumptions</h3>
             <ul className="mt-1.5 list-disc space-y-1 pl-4">
@@ -179,7 +195,7 @@ function CutListContent({ project, estimate }: { project: Project; estimate: Fra
         </div>
       </details>
 
-      {printing && <CutListPrintView project={project} plan={plan} settings={settings} />}
+      {printing && <CutListPrintView project={project} plan={plan} settings={settings} mode={printMode} />}
     </div>
   )
 }
@@ -197,7 +213,7 @@ export function CutListPage() {
   if (!activeProject || !estimate) {
     return (
       <div className="flex items-center justify-center py-20">
-        <p className="text-zinc-500">Loading…</p>
+        <p className="text-zinc-600" role="status">Loading…</p>
       </div>
     )
   }
@@ -212,7 +228,7 @@ export function CutListPage() {
           <Link
             to="../walls"
             className={cn(
-              'inline-flex items-center justify-center gap-2 font-medium transition-all duration-150',
+              'inline-flex min-h-11 items-center justify-center gap-2 font-medium transition-all duration-150',
               buttonVariants.primary,
               buttonSizes.md,
             )}

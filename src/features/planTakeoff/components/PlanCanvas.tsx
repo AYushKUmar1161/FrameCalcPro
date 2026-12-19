@@ -11,8 +11,10 @@ import {
   mergeNodes,
   moveNode,
   nextOpeningName,
+  splitWallAtNode,
   updateOpening,
   wallEndpoints,
+  wallLengthIn,
 } from '../lib/doc'
 import {
   distance,
@@ -54,6 +56,11 @@ import {
 
 const SNAP_SCREEN_PX = 12
 const HIT_SCREEN_PX = 16
+/** Fingers are less exact than a mouse: wider snap and hit areas for touch. */
+const SNAP_SCREEN_PX_TOUCH = 22
+const HIT_SCREEN_PX_TOUCH = 40
+const LOUPE_SIZE = 128
+const LOUPE_MAGNIFICATION = 2.5
 const CLICK_SLOP_PX = 6
 const MIN_LABEL_SCREEN_PX = 56
 
@@ -78,6 +85,12 @@ export interface PlanCanvasProps {
   openingDefaults: Record<OpeningKind, OpeningDefaults>
   /** Suspends keyboard handling while a dialog is open. */
   disabled: boolean
+  /** The calibrate tool either sets the scale or checks it against a second dimension. */
+  calibrateIntent?: 'set' | 'check'
+  /** Touch-sized targets and the magnifier (phones and tablets). */
+  coarse?: boolean
+  /** Space kept free at the bottom of the canvas, e.g. for the summary sheet. */
+  bottomInset?: number
   onSelect: (selection: Selection | null) => void
   onCommit: (doc: TakeoffDoc) => void
   onCalibrate: (a: Point, b: Point) => void
@@ -93,7 +106,15 @@ interface WallRun {
 type Gesture =
   | { type: 'pan'; moved: number; deselectOnClick: boolean }
   | { type: 'pinch'; lastDistance: number; lastMidX: number; lastMidY: number }
-  | { type: 'node'; nodeId: string; startX: number; startY: number; moved: boolean; snapNodeId: string | null }
+  | {
+      type: 'node'
+      nodeId: string
+      startX: number
+      startY: number
+      moved: boolean
+      snapNodeId: string | null
+      snapWallId: string | null
+    }
   | { type: 'opening'; openingId: string; startX: number; startY: number; moved: boolean }
   | { type: 'tool' }
   | { type: 'ignore' }
@@ -186,6 +207,8 @@ interface TracingLayerProps {
   system: MeasurementSystem
   issues: ReadonlyMap<string, OpeningIssue>
   interactive: boolean
+  /** Width of the invisible hit area around walls, openings and endpoints, in screen pixels. */
+  hitPx: number
 }
 
 /**
@@ -199,6 +222,7 @@ const TracingLayer = memo(function TracingLayer({
   system,
   issues,
   interactive,
+  hitPx,
 }: TracingLayerProps) {
   const nodes = useMemo(() => buildNodeMap(doc), [doc])
   const loops = useMemo(() => findClosedLoops(doc.nodes, doc.walls), [doc.nodes, doc.walls])
@@ -257,7 +281,7 @@ const TracingLayer = memo(function TracingLayer({
                 x2={b.x}
                 y2={b.y}
                 stroke="transparent"
-                strokeWidth={HIT_SCREEN_PX * inverseZoom}
+                strokeWidth={hitPx * inverseZoom}
                 strokeLinecap="round"
                 pointerEvents="stroke"
                 style={{ cursor: 'pointer' }}
@@ -272,11 +296,14 @@ const TracingLayer = memo(function TracingLayer({
           const wall = wallById.get(opening.wallId)
           const ends = wall ? wallEndpoints(nodes, wall) : null
           if (!ends) return null
+          // Drawn in proportion to the wall, so it still sits right when the
+          // wall's length was typed rather than traced.
+          const wallIn = wall ? wallLengthIn(nodes, wall, scale) : 0
           const [p, q] = openingSegment(
             ends[0],
             ends[1],
             opening.t,
-            opening.widthIn * scale.pixelsPerInch,
+            wallIn > 0 ? (opening.widthIn / wallIn) * distance(ends[0], ends[1]) : 0,
           )
           const selected = selection?.kind === 'opening' && selection.id === opening.id
           const issue = issues.has(opening.id)
@@ -325,7 +352,7 @@ const TracingLayer = memo(function TracingLayer({
                   x2={q.x}
                   y2={q.y}
                   stroke="transparent"
-                  strokeWidth={HIT_SCREEN_PX * inverseZoom}
+                  strokeWidth={hitPx * inverseZoom}
                   pointerEvents="stroke"
                   style={{ cursor: 'grab' }}
                 />
@@ -342,7 +369,8 @@ const TracingLayer = memo(function TracingLayer({
           const selected = selection?.kind === 'wall' && selection.id === wall.id
           if (!selected && lengthPx * zoom < MIN_LABEL_SCREEN_PX) return null
           const anchor = labelAnchor(ends[0], ends[1], 13 * inverseZoom)
-          const length = formatRealLength(pixelsToInches(lengthPx, scale), system)
+          const typed = wall.lengthOverrideIn !== undefined
+          const length = `${formatRealLength(wallLengthIn(nodes, wall, scale), system)}${typed ? ' (typed)' : ''}`
           return (
             <PlanLabel
               key={`label-${wall.id}`}
@@ -385,7 +413,7 @@ const TracingLayer = memo(function TracingLayer({
               data-id={node.id}
               cx={node.x}
               cy={node.y}
-              r={(HIT_SCREEN_PX * inverseZoom) / 1.6}
+              r={(hitPx * inverseZoom) / 1.6}
               fill="transparent"
               style={{ cursor: 'move' }}
             />
@@ -405,6 +433,15 @@ const HINTS: Record<Tool, string> = {
   calibrate: 'Click one end of a dimension whose real length you know.',
 }
 
+const TOUCH_HINTS: Record<Tool, string> = {
+  select: 'Tap a wall or opening to edit it. Drag an endpoint to adjust, drag empty space to move the plan.',
+  wall: 'Touch and hold to bring up the magnifier, slide to the corner, then lift to place a point.',
+  door: 'Tap a wall to place a door.',
+  window: 'Tap a wall to place a window.',
+  measure: 'Tap two points to measure a distance. Nothing is added to the takeoff.',
+  calibrate: 'Touch and slide to one end of a dimension whose real length you know, then lift.',
+}
+
 export function PlanCanvas({
   planUrl,
   planWidth,
@@ -419,6 +456,9 @@ export function PlanCanvas({
   openingIssues,
   openingDefaults,
   disabled,
+  calibrateIntent = 'set',
+  coarse = false,
+  bottomInset = 0,
   onSelect,
   onCommit,
   onCalibrate,
@@ -438,6 +478,15 @@ export function PlanCanvas({
   const [dragDoc, setDragDoc] = useState<TakeoffDoc | null>(null)
   const [spaceHeld, setSpaceHeld] = useState(false)
   const [panning, setPanning] = useState(false)
+  /** Where the finger or pen is while it places a point; drives the magnifier. */
+  const [touchPoint, setTouchPoint] = useState<{ x: number; y: number; nodeId?: string } | null>(
+    null,
+  )
+  /** The last pointer was a finger or pen, even on a device that also has a mouse. */
+  const [touchSeen, setTouchSeen] = useState(false)
+  const touchLike = coarse || touchSeen
+  const snapPx = touchLike ? SNAP_SCREEN_PX_TOUCH : SNAP_SCREEN_PX
+  const hitPx = touchLike ? HIT_SCREEN_PX_TOUCH : HIT_SCREEN_PX
 
   // Switching tools abandons whatever the previous tool had in progress.
   const [previousTool, setPreviousTool] = useState(tool)
@@ -511,6 +560,12 @@ export function PlanCanvas({
     return () => element.removeEventListener('wheel', onWheel)
   }, [])
 
+  /** Pointer position relative to the canvas, in CSS pixels. */
+  const localPoint = (event: { clientX: number; clientY: number }) => {
+    const rect = containerRef.current?.getBoundingClientRect()
+    return { x: event.clientX - (rect?.left ?? 0), y: event.clientY - (rect?.top ?? 0) }
+  }
+
   const toPlan = (event: { clientX: number; clientY: number }): Point => {
     const rect = containerRef.current?.getBoundingClientRect()
     const current = viewRef.current
@@ -526,7 +581,7 @@ export function PlanCanvas({
       anchor,
       nodes: liveDoc.nodes,
       segments,
-      tolerance: SNAP_SCREEN_PX / view.zoom,
+      tolerance: snapPx / view.zoom,
       angleMode: shift ? 'hard' : angleSnap ? 'soft' : 'off',
     })
 
@@ -541,12 +596,12 @@ export function PlanCanvas({
     if (onWallId) {
       wall = liveDoc.walls.find((w) => w.id === onWallId)
     } else {
-      const hit = nearestSegment(raw, segments, HIT_SCREEN_PX / view.zoom)
+      const hit = nearestSegment(raw, segments, hitPx / view.zoom)
       wall = hit ? liveDoc.walls.find((w) => w.id === hit.segment.id) : undefined
     }
     const ends = wall ? wallEndpoints(nodeById, wall) : null
     if (!wall || !ends) return null
-    const lengthIn = pixelsToInches(distance(ends[0], ends[1]), scale)
+    const lengthIn = wallLengthIn(nodeById, wall, scale)
     const projection = projectPointOnSegment(raw, ends[0], ends[1])
     const others = liveDoc.openings
       .filter((o) => o.wallId === wall.id && o.id !== ignoreOpeningId)
@@ -567,7 +622,12 @@ export function PlanCanvas({
     if (tool === 'wall') {
       if (!scale) return
       const result = snap(raw, runAnchor, shift)
-      const ref: NodeRef = result.nodeId ? { nodeId: result.nodeId } : { point: result.point }
+      // A point on the body of a wall splits that wall there (a T-junction).
+      const ref: NodeRef = result.nodeId
+        ? { nodeId: result.nodeId }
+        : result.kind === 'wall' && result.wallId
+          ? { point: result.point, splitWallId: result.wallId }
+          : { point: result.point }
       if (!activeRun || !runAnchor) {
         setRun({ startNodeId: result.nodeId ?? null, last: ref })
         return
@@ -646,8 +706,14 @@ export function PlanCanvas({
     const element = containerRef.current
     if (!element) return
     element.focus({ preventScroll: true })
-    element.setPointerCapture(event.pointerId)
+    try {
+      element.setPointerCapture(event.pointerId)
+    } catch {
+      // The pointer is already gone (a very quick tap); nothing to capture.
+    }
     pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
+    const fingerOrPen = event.pointerType !== 'mouse'
+    if (fingerOrPen !== touchSeen) setTouchSeen(fingerOrPen)
 
     if (pointersRef.current.size >= 2) {
       const [p, q] = [...pointersRef.current.values()]
@@ -660,6 +726,7 @@ export function PlanCanvas({
       setDragDoc(null)
       setPointer(null)
       setPanning(false)
+      setTouchPoint(null)
       return
     }
 
@@ -683,6 +750,7 @@ export function PlanCanvas({
           startY: event.clientY,
           moved: false,
           snapNodeId: null,
+          snapWallId: null,
         }
         return
       }
@@ -709,6 +777,7 @@ export function PlanCanvas({
 
     gestureRef.current = { type: 'tool' }
     setPointer({ point: toPlan(event), shift: event.shiftKey })
+    if (fingerOrPen) setTouchPoint(localPoint(event))
   }
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -773,13 +842,17 @@ export function PlanCanvas({
         anchor,
         nodes: doc.nodes,
         segments: baseSegments,
-        tolerance: SNAP_SCREEN_PX / viewRef.current.zoom,
+        tolerance: snapPx / viewRef.current.zoom,
         angleMode: event.shiftKey ? 'hard' : angleSnap ? 'soft' : 'off',
         excludeNodeIds: new Set([gesture.nodeId]),
         excludeSegmentIds: new Set(attached.map((w) => w.id)),
       })
       gesture.snapNodeId = result.nodeId ?? null
+      gesture.snapWallId = result.kind === 'wall' ? (result.wallId ?? null) : null
       setDragDoc(moveNode(doc, gesture.nodeId, result.point))
+      if (event.pointerType !== 'mouse') {
+        setTouchPoint({ ...localPoint(event), nodeId: gesture.nodeId })
+      }
       return
     }
 
@@ -803,6 +876,9 @@ export function PlanCanvas({
     if (gesture?.type === 'ignore') return
     if (tool !== 'select' && (event.pointerType === 'mouse' || gesture?.type === 'tool')) {
       setPointer({ point: toPlan(event), shift: event.shiftKey })
+      if (event.pointerType !== 'mouse' && gesture?.type === 'tool') {
+        setTouchPoint(localPoint(event))
+      }
     }
   }
 
@@ -816,6 +892,7 @@ export function PlanCanvas({
 
   const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
     releasePointer(event)
+    setTouchPoint(null)
     const gesture = gestureRef.current
     if (!gesture) return
 
@@ -837,8 +914,14 @@ export function PlanCanvas({
     }
     if (gesture.type === 'node') {
       if (gesture.moved && dragDoc) {
+        // Dropped on another endpoint: weld the two. Dropped on the body of a
+        // wall: split that wall so the junction is shared.
         onCommit(
-          gesture.snapNodeId ? mergeNodes(dragDoc, gesture.nodeId, gesture.snapNodeId) : dragDoc,
+          gesture.snapNodeId
+            ? mergeNodes(dragDoc, gesture.nodeId, gesture.snapNodeId)
+            : gesture.snapWallId
+              ? splitWallAtNode(dragDoc, gesture.snapWallId, gesture.nodeId, generateId).doc
+              : dragDoc,
         )
       }
       setDragDoc(null)
@@ -858,6 +941,8 @@ export function PlanCanvas({
     gestureRef.current = null
     setDragDoc(null)
     setPanning(false)
+    setTouchPoint(null)
+    setPointer(null)
   }
 
   // Keyboard: Enter finishes a run, Esc cancels, Space pans while held.
@@ -980,16 +1065,54 @@ export function PlanCanvas({
 
   const measureEnd = measure ? (measure.b ?? cursorSnap?.point ?? null) : null
 
-  let hint = HINTS[tool]
+  const tap = touchLike ? 'Tap' : 'Click'
+  let hint = touchLike ? TOUCH_HINTS[tool] : HINTS[tool]
   if (tool === 'wall' && activeRun) {
-    hint = 'Click the next corner. Click the last point again, double-click or press Enter to finish. Esc cancels.'
+    hint = touchLike
+      ? 'Tap the next corner. Tap the last point again or use Finish run to end.'
+      : 'Click the next corner. Click the last point again, double-click or press Enter to finish. Esc cancels.'
   } else if (tool === 'calibrate' && calibrationStart) {
-    hint = 'Now click the other end of that dimension.'
+    hint = `Now ${tap.toLowerCase()} the other end of that dimension.`
+  } else if (tool === 'calibrate' && calibrateIntent === 'check') {
+    hint = `Checking the scale: ${tap.toLowerCase()} one end of a second dimension you know.`
   } else if (tool === 'measure' && measure && !measure.b) {
-    hint = 'Click the second point.'
+    hint = `${tap} the second point.`
   } else if (tool === 'measure' && measure?.b && scale) {
-    hint = `Distance: ${formatRealLength(pixelsToInches(distance(measure.a, measure.b), scale), system)}. Click to measure again.`
+    hint = `Distance: ${formatRealLength(pixelsToInches(distance(measure.a, measure.b), scale), system)}. ${tap} to measure again.`
   }
+
+  // The magnifier: shows what is under the finger, where the point will land.
+  const dragNode =
+    touchPoint?.nodeId && dragDoc ? (nodeById.get(touchPoint.nodeId) ?? null) : null
+  const loupeTarget: Point | null = touchPoint
+    ? (dragNode ?? cursorSnap?.point ?? pointer?.point ?? null)
+    : null
+  const loupeZoom = Math.min(view.zoom * LOUPE_MAGNIFICATION, 60)
+  let loupeLeft = 0
+  let loupeTop = 0
+  if (touchPoint) {
+    const gap = 28
+    loupeLeft = touchPoint.x - LOUPE_SIZE / 2
+    loupeTop = touchPoint.y - LOUPE_SIZE - gap
+    if (loupeTop < 8) {
+      // No room above the finger: sit beside it instead.
+      loupeTop = Math.max(8, touchPoint.y - LOUPE_SIZE / 2)
+      loupeLeft =
+        touchPoint.x > size.width / 2
+          ? touchPoint.x - LOUPE_SIZE - gap * 2
+          : touchPoint.x + gap * 2
+    }
+    loupeLeft = Math.min(Math.max(8, loupeLeft), Math.max(8, size.width - LOUPE_SIZE - 8))
+    loupeTop = Math.min(Math.max(8, loupeTop), Math.max(8, size.height - LOUPE_SIZE - 8))
+  }
+  const loupeAnchor =
+    tool === 'wall'
+      ? runAnchor
+      : tool === 'measure' && measure && !measure.b
+        ? measure.a
+        : tool === 'calibrate'
+          ? calibrationStart
+          : null
 
   const cursor = panning
     ? 'grabbing'
@@ -1005,8 +1128,8 @@ export function PlanCanvas({
         ref={containerRef}
         tabIndex={0}
         role="application"
-        aria-label={`Plan tracing canvas showing ${planLabel}. ${liveDoc.walls.length} walls and ${liveDoc.openings.length} openings traced. Tracing needs a mouse, pen or touch; traced items can be edited from the list beside the canvas.`}
-        className="absolute inset-0 touch-none select-none rounded-xl"
+        aria-label={`Plan tracing canvas showing ${planLabel}. ${liveDoc.walls.length} walls and ${liveDoc.openings.length} openings traced. Tracing needs a mouse, pen or touch; traced items can be edited from the list of traced walls.`}
+        className="absolute inset-0 touch-none select-none rounded-xl focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-600"
         style={{ cursor }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -1058,6 +1181,7 @@ export function PlanCanvas({
               system={system}
               issues={openingIssues}
               interactive={tool === 'select'}
+              hitPx={hitPx}
             />
 
             <g pointerEvents="none">
@@ -1078,7 +1202,14 @@ export function PlanCanvas({
                 previewLine(measure.a, measureEnd, '#0f766e', lengthLabel(measure.a, measureEnd))}
 
               {tool === 'calibrate' && calibrationStart && cursorSnap &&
-                previewLine(calibrationStart, cursorSnap.point, '#7c3aed', 'Known dimension')}
+                previewLine(
+                  calibrationStart,
+                  cursorSnap.point,
+                  '#7c3aed',
+                  calibrateIntent === 'check'
+                    ? (lengthLabel(calibrationStart, cursorSnap.point) ?? 'Second dimension')
+                    : 'Known dimension',
+                )}
               {tool === 'calibrate' && calibrationStart && (
                 <circle
                   cx={calibrationStart.x}
@@ -1119,17 +1250,78 @@ export function PlanCanvas({
         </svg>
       </div>
 
+      {touchPoint && loupeTarget && (
+        <div
+          aria-hidden="true"
+          data-testid="plan-loupe"
+          className="pointer-events-none absolute z-10 overflow-hidden rounded-full border-2 border-zinc-900 bg-zinc-100 shadow-lg"
+          style={{ left: loupeLeft, top: loupeTop, width: LOUPE_SIZE, height: LOUPE_SIZE }}
+        >
+          {planUrl && (
+            <img
+              src={planUrl}
+              alt=""
+              draggable={false}
+              className="absolute left-0 top-0 max-w-none origin-top-left bg-white"
+              style={{
+                width: planWidth,
+                height: planHeight,
+                opacity: planOpacity,
+                transform: `translate(${LOUPE_SIZE / 2 - loupeTarget.x * loupeZoom}px, ${LOUPE_SIZE / 2 - loupeTarget.y * loupeZoom}px) scale(${loupeZoom})`,
+              }}
+            />
+          )}
+          <svg className="absolute inset-0 h-full w-full">
+            <g
+              transform={`translate(${LOUPE_SIZE / 2 - loupeTarget.x * loupeZoom} ${LOUPE_SIZE / 2 - loupeTarget.y * loupeZoom}) scale(${loupeZoom})`}
+            >
+              <TracingLayer
+                doc={liveDoc}
+                zoom={loupeZoom}
+                selection={null}
+                system={system}
+                issues={openingIssues}
+                interactive={false}
+                hitPx={0}
+              />
+              {loupeAnchor && (
+                <line
+                  x1={loupeAnchor.x}
+                  y1={loupeAnchor.y}
+                  x2={loupeTarget.x}
+                  y2={loupeTarget.y}
+                  stroke={WALL_COLOR}
+                  strokeWidth={2}
+                  strokeDasharray="6 4"
+                  vectorEffect="non-scaling-stroke"
+                />
+              )}
+            </g>
+            <line x1={LOUPE_SIZE / 2} y1={LOUPE_SIZE / 2 - 14} x2={LOUPE_SIZE / 2} y2={LOUPE_SIZE / 2 + 14} stroke="#18181b" strokeWidth={1.5} />
+            <line x1={LOUPE_SIZE / 2 - 14} y1={LOUPE_SIZE / 2} x2={LOUPE_SIZE / 2 + 14} y2={LOUPE_SIZE / 2} stroke="#18181b" strokeWidth={1.5} />
+            <circle
+              cx={LOUPE_SIZE / 2}
+              cy={LOUPE_SIZE / 2}
+              r={cursorSnap?.kind === 'node' || cursorSnap?.kind === 'wall' ? 9 : 4}
+              fill="none"
+              stroke={cursorSnap?.kind === 'node' || cursorSnap?.kind === 'wall' ? WALL_COLOR : '#18181b'}
+              strokeWidth={2}
+            />
+          </svg>
+        </div>
+      )}
+
       <div
         role="status"
-        className="pointer-events-none absolute inset-x-3 top-3 flex justify-center"
+        className="pointer-events-none absolute inset-x-2 top-2 flex justify-center sm:inset-x-3 sm:top-3"
       >
-        <div className="pointer-events-auto flex max-w-full items-center gap-3 rounded-lg border border-zinc-200/80 bg-white/95 px-3 py-1.5 text-xs text-zinc-700 shadow-xs">
+        <div className="pointer-events-auto flex max-w-full items-center gap-3 rounded-lg border border-zinc-200/80 bg-white/95 px-3 py-1.5 text-sm text-zinc-800 shadow-xs">
           <span>{hint}</span>
           {activeRun && (
             <button
               type="button"
               onClick={finishRun}
-              className="shrink-0 cursor-pointer rounded-md border border-zinc-200 bg-white px-2 py-0.5 font-medium text-zinc-900 hover:bg-zinc-50"
+              className="flex min-h-11 shrink-0 cursor-pointer items-center rounded-md border border-zinc-300 bg-white px-3 font-medium text-zinc-900 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600 lg:min-h-8 lg:px-2"
             >
               Finish run
             </button>
@@ -1138,7 +1330,8 @@ export function PlanCanvas({
       </div>
 
       <div
-        className="absolute bottom-3 right-3 flex items-center gap-0.5 rounded-lg border border-zinc-200/80 bg-white/95 p-0.5 shadow-xs"
+        className="absolute right-2 flex items-center gap-0.5 rounded-lg border border-zinc-200/80 bg-white/95 p-0.5 shadow-xs sm:right-3"
+        style={{ bottom: bottomInset + 12 }}
         role="group"
         aria-label="Zoom"
       >
@@ -1146,7 +1339,7 @@ export function PlanCanvas({
           <ZoomOut className="h-4 w-4" />
         </CanvasButton>
         <span
-          className="min-w-12 text-center text-xs font-medium tabular-nums text-zinc-600"
+          className="min-w-12 text-center text-sm font-medium tabular-nums text-zinc-700"
           aria-label={`Zoom ${Math.round(view.zoom * 100)} percent`}
         >
           {Math.round(view.zoom * 100)}%
@@ -1178,8 +1371,8 @@ function CanvasButton({
       aria-label={label}
       onClick={onClick}
       className={cn(
-        'flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-zinc-700 transition-colors',
-        'hover:bg-zinc-100 hover:text-zinc-900',
+        'flex h-11 w-11 cursor-pointer items-center justify-center rounded-md text-zinc-700 transition-colors lg:h-9 lg:w-9',
+        'hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-brand-600',
       )}
     >
       {children}

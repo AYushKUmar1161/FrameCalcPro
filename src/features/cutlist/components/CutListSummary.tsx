@@ -87,7 +87,11 @@ export function CutListSummary({ plan, system, objective, boardLengthFt }: CutLi
         <Tile
           label="Boards to buy"
           value={formatNumber(totals.boards)}
-          sub={`${formatNumber(totals.pieces)} pieces to cut`}
+          sub={
+            totals.inventoryBoards > 0
+              ? `${formatNumber(totals.pieces)} pieces to cut · plus ${formatNumber(totals.inventoryBoards)} offcut${totals.inventoryBoards !== 1 ? 's' : ''} on hand`
+              : `${formatNumber(totals.pieces)} pieces to cut`
+          }
         />
         <Tile
           label="Lumber cost"
@@ -97,7 +101,7 @@ export function CutListSummary({ plan, system, objective, boardLengthFt }: CutLi
         <Tile
           label="Waste"
           value={formatPercent(totals.wastePercent)}
-          sub={`${formatRunLength(totals.wasteIn, system)} incl. saw kerf`}
+          sub={`${formatRunLength(totals.wasteIn, system)} incl. saw kerf${totals.inventoryBoards > 0 ? ', of bought and on-hand length' : ''}`}
         />
         <Tile
           label="Reusable offcuts"
@@ -112,7 +116,11 @@ export function CutListSummary({ plan, system, objective, boardLengthFt }: CutLi
         action={<ReconciliationBadge plan={plan} system={system} />}
       >
         {bySize.length === 0 ? (
-          <p className="text-sm text-zinc-500">Nothing could be planned.</p>
+          <p className="text-sm text-zinc-600">
+            {totals.inventoryBoards > 0
+              ? 'Nothing to buy: every piece comes out of the offcuts on hand.'
+              : 'Nothing could be planned.'}
+          </p>
         ) : (
           <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-[auto_1fr]">
             {bySize.map((size) => (
@@ -141,10 +149,10 @@ export function CutListSummary({ plan, system, objective, boardLengthFt }: CutLi
         description={`What the material takeoff implies you would buy: one 8 ft board per stud, plates and blocking as linear footage in ${boardLengthFt} ft boards, headers from 8 ft boards. Before its waste allowance, at the same board prices.`}
       >
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[30rem] text-sm">
+          <table className="cutlist-sticky-first w-full min-w-[30rem] text-sm">
             <thead>
               <tr className="border-b border-zinc-200 text-left text-xs font-semibold uppercase tracking-wider text-zinc-600">
-                <th scope="col" className="py-2 pr-3">Measure</th>
+                <th scope="col" className="bg-white py-2 pr-3">Measure</th>
                 <th scope="col" className="px-3 py-2 text-right">Cut list</th>
                 <th scope="col" className="px-3 py-2 text-right">Estimate&apos;s plan</th>
                 <th scope="col" className="py-2 pl-3 text-right">Difference</th>
@@ -152,25 +160,25 @@ export function CutListSummary({ plan, system, objective, boardLengthFt }: CutLi
             </thead>
             <tbody className="divide-y divide-zinc-100 tabular-nums">
               <tr>
-                <th scope="row" className="py-2 pr-3 text-left font-medium text-zinc-700">Boards</th>
+                <th scope="row" className="bg-white py-2 pr-3 text-left font-medium text-zinc-700">Boards</th>
                 <td className="px-3 py-2 text-right font-semibold text-zinc-900">{formatNumber(totals.boards)}</td>
                 <td className="px-3 py-2 text-right">{formatNumber(naive.boards)}</td>
                 <td className="py-2 pl-3 text-right">{signed(boardDelta, (n) => formatNumber(n))}</td>
               </tr>
               <tr>
-                <th scope="row" className="py-2 pr-3 text-left font-medium text-zinc-700">Lumber bought</th>
+                <th scope="row" className="bg-white py-2 pr-3 text-left font-medium text-zinc-700">Lumber bought</th>
                 <td className="px-3 py-2 text-right font-semibold text-zinc-900">{formatRunLength(totals.purchasedIn, system)}</td>
                 <td className="px-3 py-2 text-right">{formatRunLength(naive.purchasedIn, system)}</td>
                 <td className="py-2 pl-3 text-right">{signed(lengthDelta, (n) => formatRunLength(n, system))}</td>
               </tr>
               <tr>
-                <th scope="row" className="py-2 pr-3 text-left font-medium text-zinc-700">Lumber cost</th>
+                <th scope="row" className="bg-white py-2 pr-3 text-left font-medium text-zinc-700">Lumber cost</th>
                 <td className="px-3 py-2 text-right font-semibold text-zinc-900">{formatCurrency(totals.cost)}</td>
                 <td className="px-3 py-2 text-right">{formatCurrency(naive.cost)}</td>
                 <td className="py-2 pl-3 text-right">{signed(costDelta, formatCurrency)}</td>
               </tr>
               <tr>
-                <th scope="row" className="py-2 pr-3 text-left font-medium text-zinc-700">Waste</th>
+                <th scope="row" className="bg-white py-2 pr-3 text-left font-medium text-zinc-700">Waste</th>
                 <td className="px-3 py-2 text-right font-semibold text-zinc-900">{formatPercent(totals.wastePercent)}</td>
                 <td className="px-3 py-2 text-right">{formatPercent(naive.wastePercent)}</td>
                 <td className="py-2 pl-3 text-right">
@@ -180,7 +188,7 @@ export function CutListSummary({ plan, system, objective, boardLengthFt }: CutLi
             </tbody>
           </table>
         </div>
-        <ul className="mt-3 list-disc space-y-1 pl-4 text-xs text-zinc-500">
+        <ul className="mt-3 list-disc space-y-1 pl-4 text-sm text-zinc-600">
           <li>
             The estimate&apos;s plan is a footage count, not a cutting plan: it does not check that its
             boards can actually be cut into the pieces needed.
@@ -190,6 +198,13 @@ export function CutListSummary({ plan, system, objective, boardLengthFt }: CutLi
               The cut list also covers {plan.reconciliation.uncountedPieces} piece
               {plan.reconciliation.uncountedPieces !== 1 ? 's' : ''} the estimate does not count (sills
               and extra cripples). Switch them off in the settings for a like-for-like comparison.
+            </li>
+          )}
+          {totals.inventoryBoards > 0 && (
+            <li>
+              The cut list uses {totals.inventoryBoards} offcut{totals.inventoryBoards !== 1 ? 's' : ''} you
+              already have ({formatRunLength(totals.inventoryIn, system)}), so it buys less than the
+              estimate assumes.
             </li>
           )}
           {naive.unitCaveat && (

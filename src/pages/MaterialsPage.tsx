@@ -1,98 +1,186 @@
-import { useEffect } from 'react'
-import { useParams } from 'react-router-dom'
+import { useState } from 'react'
+import { RotateCcw } from 'lucide-react'
 import { useProjectContext } from '../context/ProjectContext'
+import { useToast } from '../context/ToastContext'
+import { Button } from '../components/ui/Button'
 import { Card } from '../components/ui/Card'
+import { ConfirmDialog } from '../components/ui/ConfirmDialog'
 import { Input } from '../components/ui/Input'
+import { PageHeader } from '../components/ui/PageHeader'
+import { getDefaultMaterialPrices } from '../data/defaultPrices'
+import { DEFAULT_STUD_LENGTH_FT } from '../data/constants'
+import { getCurrency, getCurrencySymbol } from '../utils/currency'
+import { formatBoardLength } from '../utils/units'
+import { validateMoneyInput } from '../utils/validation'
 import type { MaterialPrices } from '../types/project'
 
-const PRICE_FIELDS: { key: keyof MaterialPrices; label: string; unit: string }[] = [
-  { key: 'stud2x4', label: '2×4 Stud', unit: '/ board' },
-  { key: 'stud2x6', label: '2×6 Stud', unit: '/ board' },
-  { key: 'plate2x4', label: '2×4 Plate', unit: '/ board' },
-  { key: 'plate2x6', label: '2×6 Plate', unit: '/ board' },
-  { key: 'header2x4', label: '2×4 Header', unit: '/ LF' },
-  { key: 'header2x6', label: '2×6 Header', unit: '/ LF' },
-  { key: 'header2x8', label: '2×8 Header', unit: '/ LF' },
-  { key: 'header2x10', label: '2×10 Header', unit: '/ LF' },
-  { key: 'header2x12', label: '2×12 Header', unit: '/ LF' },
-  { key: 'headerLvl', label: 'LVL Header', unit: '/ LF' },
-  { key: 'osb4x8', label: 'OSB 4×8 Sheet', unit: '/ sheet' },
-  { key: 'plywood4x8', label: 'Plywood 4×8 Sheet', unit: '/ sheet' },
-  { key: 'blocking', label: 'Blocking Lumber', unit: '/ board' },
-  { key: 'fasteners', label: 'Nails/Fasteners', unit: '/ lb' },
-  { key: 'miscHardware', label: 'Misc Hardware', unit: '(flat)' },
-]
+type PriceKey = keyof MaterialPrices
 
-const GROUPS = [
-  { label: 'Studs', keys: ['stud2x4', 'stud2x6'] },
-  { label: 'Plates', keys: ['plate2x4', 'plate2x6'] },
-  { label: 'Headers', keys: ['header2x4', 'header2x6', 'header2x8', 'header2x10', 'header2x12', 'headerLvl'] },
-  { label: 'Sheathing', keys: ['osb4x8', 'plywood4x8'] },
-  { label: 'Misc', keys: ['blocking', 'fasteners', 'miscHardware'] },
-]
+interface PriceField {
+  key: PriceKey
+  label: string
+  /** What one unit of this price buys. */
+  per: string
+}
 
 export function MaterialsPage() {
-  const { id } = useParams<{ id: string }>()
-  const { loadProject, activeProject, saveProject } = useProjectContext()
+  const { activeProject, saveProject } = useProjectContext()
+  const { showToast } = useToast()
+  // Text being typed, per field. A field leaves this map once its value is saved.
+  const [drafts, setDrafts] = useState<Partial<Record<PriceKey, string>>>({})
+  const [confirmReset, setConfirmReset] = useState(false)
 
-  useEffect(() => {
-    if (id && (!activeProject || activeProject.id !== id)) {
-      loadProject(id)
-    }
-  }, [id, activeProject, loadProject])
+  // ProjectLayout only renders this page once the project is loaded.
+  if (!activeProject) return null
 
-  if (!activeProject) {
-    return <div className="flex items-center justify-center py-20"><p className="text-zinc-500">Loading…</p></div>
+  const system = activeProject.measurementSystem
+  const currency = getCurrency()
+  const symbol = getCurrencySymbol()
+  const stud = `per ${formatBoardLength(DEFAULT_STUD_LENGTH_FT, system)} stud`
+  const board = `per ${formatBoardLength(activeProject.settings.boardLength, system)} board`
+  const headerBoard = `per ${formatBoardLength(DEFAULT_STUD_LENGTH_FT, system)} board`
+
+  const groups: { title: string; description?: string; fields: PriceField[] }[] = [
+    {
+      title: 'Studs',
+      fields: [
+        { key: 'stud2x4', label: '2×4 stud', per: stud },
+        { key: 'stud2x6', label: '2×6 stud', per: stud },
+      ],
+    },
+    {
+      title: 'Plates',
+      description: 'Plate stock is bought at the board length set in Settings.',
+      fields: [
+        { key: 'plate2x4', label: '2×4 plate', per: board },
+        { key: 'plate2x6', label: '2×6 plate', per: board },
+      ],
+    },
+    {
+      title: 'Headers',
+      description: 'Header lumber is counted in boards, two pieces per opening.',
+      fields: [
+        { key: 'header2x4', label: '2×4 header lumber', per: headerBoard },
+        { key: 'header2x6', label: '2×6 header lumber', per: headerBoard },
+        { key: 'header2x8', label: '2×8 header lumber', per: headerBoard },
+        { key: 'header2x10', label: '2×10 header lumber', per: headerBoard },
+        { key: 'header2x12', label: '2×12 header lumber', per: headerBoard },
+        { key: 'headerLvl', label: 'LVL header', per: headerBoard },
+      ],
+    },
+    {
+      title: 'Sheathing',
+      fields: [
+        { key: 'osb4x8', label: 'OSB sheet, 4×8', per: 'per sheet' },
+        { key: 'plywood4x8', label: 'Plywood sheet, 4×8', per: 'per sheet' },
+      ],
+    },
+    {
+      title: 'Blocking, fasteners and hardware',
+      fields: [
+        { key: 'blocking', label: 'Blocking lumber', per: board },
+        { key: 'fasteners', label: 'Nails and screws', per: 'per lb (about 0.45 kg)' },
+        { key: 'miscHardware', label: 'Misc hardware allowance', per: 'one flat amount per project' },
+      ],
+    },
+  ]
+
+  const errorOf = (key: PriceKey): string | undefined => {
+    const draft = drafts[key]
+    if (draft === undefined) return undefined
+    const result = validateMoneyInput(draft)
+    return result.valid ? undefined : `${result.message} The last valid price is still in use.`
   }
 
-  const handlePriceChange = (key: keyof MaterialPrices, value: string) => {
-    const num = parseFloat(value)
-    if (isNaN(num) || num < 0) return
-    saveProject({
-      ...activeProject,
-      materialPrices: { ...activeProject.materialPrices, [key]: num },
+  const handleChange = (key: PriceKey, text: string) => {
+    setDrafts((d) => ({ ...d, [key]: text }))
+    const result = validateMoneyInput(text)
+    if (result.valid && result.value !== activeProject.materialPrices[key]) {
+      saveProject({
+        ...activeProject,
+        materialPrices: { ...activeProject.materialPrices, [key]: result.value },
+      })
+    }
+  }
+
+  const handleBlur = (key: PriceKey) => {
+    const draft = drafts[key]
+    if (draft === undefined || !validateMoneyInput(draft).valid) return
+    setDrafts((d) => {
+      const next = { ...d }
+      delete next[key]
+      return next
     })
+  }
+
+  const handleReset = () => {
+    saveProject({ ...activeProject, materialPrices: getDefaultMaterialPrices() })
+    setDrafts({})
+    setConfirmReset(false)
+    showToast('Prices reset to the starting values.', 'success')
   }
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-zinc-900">Material Prices</h1>
-        <p className="text-sm text-zinc-500 mt-1">
-          Update unit prices to match your local lumber yard. Changes apply immediately to the estimate.
+      <PageHeader
+        title="Prices"
+        description={`Enter what your supplier charges, in ${currency}. Prices are saved with this project as you type and the estimate updates straight away.`}
+        actions={
+          <Button variant="secondary" onClick={() => setConfirmReset(true)}>
+            <RotateCcw className="h-4 w-4" aria-hidden="true" />
+            Reset prices
+          </Button>
+        }
+      />
+
+      <form onSubmit={(e) => e.preventDefault()} noValidate className="space-y-4 sm:space-y-6">
+        {groups.map((group) => (
+          <Card key={group.title} title={group.title} description={group.description}>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+              {group.fields.map(({ key, label, per }) => (
+                <Input
+                  key={key}
+                  label={label}
+                  name={`price-${key}`}
+                  inputMode="decimal"
+                  autoComplete="off"
+                  enterKeyHint="done"
+                  value={drafts[key] ?? String(activeProject.materialPrices[key])}
+                  onChange={(e) => handleChange(key, e.target.value)}
+                  onBlur={() => handleBlur(key)}
+                  error={errorOf(key)}
+                  hint={`${symbol} ${per}`}
+                  leftIcon={
+                    <span className="text-sm font-medium text-zinc-600" aria-hidden="true">
+                      {symbol}
+                    </span>
+                  }
+                />
+              ))}
+            </div>
+          </Card>
+        ))}
+      </form>
+
+      <p className="text-sm leading-relaxed text-zinc-600">
+        The starting prices are placeholders, not quotes. The workspace currency only changes the
+        symbol shown; amounts are never converted.
+      </p>
+
+      <ConfirmDialog
+        open={confirmReset}
+        title="Reset all prices?"
+        confirmLabel="Reset prices"
+        onCancel={() => setConfirmReset(false)}
+        onConfirm={handleReset}
+      >
+        <p>
+          Every price in{' '}
+          <strong className="font-semibold text-zinc-900 break-words">{activeProject.name}</strong>{' '}
+          will go back to its starting value. Prices you edited on individual estimate lines are
+          not affected. This cannot be undone.
         </p>
-      </div>
-
-      {GROUPS.map(({ label, keys }) => (
-        <Card key={label} title={label}>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {PRICE_FIELDS.filter((f) => keys.includes(f.key)).map(({ key, label: fieldLabel, unit }) => (
-              <div key={key}>
-                <label className="block text-sm font-medium text-zinc-700 mb-1">
-                  {fieldLabel}
-                  <span className="ml-1 text-xs text-zinc-400">{unit}</span>
-                </label>
-                <div className="relative">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-zinc-400">₹</span>
-                  <Input
-                    label=""
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={String(activeProject.materialPrices[key])}
-                    onChange={(e) => handlePriceChange(key, e.target.value)}
-                    className="pl-7"
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        </Card>
-      ))}
-
-      <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-        💡 Prices are saved per project. You can set different prices for each project to match local suppliers.
-      </div>
+      </ConfirmDialog>
     </div>
   )
 }

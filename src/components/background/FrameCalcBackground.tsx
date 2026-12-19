@@ -25,12 +25,14 @@ export function FrameCalcBackground({
     isTouch: false,
   })
 
-  const lastUserInteractionTime = useRef<number>(Date.now())
+  const lastUserInteractionTime = useRef<number>(0)
   const isReducedMotionRef = useRef<boolean>(false)
   const scrollProgressRef = useRef<number>(0)
   const rendererRef = useRef<BlueprintRenderer | null>(null)
   const animFrameIdRef = useRef<number>(0)
   const isMobileRef = useRef<boolean>(false)
+  const redrawRef = useRef<() => void>(() => {})
+  const resumeRef = useRef<() => void>(() => {})
 
   useEffect(() => {
     // 1. Check prefers-reduced-motion
@@ -39,6 +41,8 @@ export function FrameCalcBackground({
 
     const handleMotionChange = (e: MediaQueryListEvent) => {
       isReducedMotionRef.current = e.matches
+      redrawRef.current()
+      resumeRef.current()
     }
     mediaQuery.addEventListener('change', handleMotionChange)
 
@@ -87,6 +91,7 @@ export function FrameCalcBackground({
         renderer.updateModel(newModel)
         cursorRef.current.radius = nowMobile ? 160 : 220
       }
+      redrawRef.current()
     }
 
     handleResize()
@@ -197,13 +202,52 @@ export function FrameCalcBackground({
         })
       }
 
+      // Reduced motion: a single still frame, redrawn only on resize.
+      if (isReducedMotionRef.current || !running) {
+        animFrameIdRef.current = 0
+        return
+      }
       animFrameIdRef.current = requestAnimationFrame(renderLoop)
     }
 
-    animFrameIdRef.current = requestAnimationFrame(renderLoop)
+    // The loop only runs while the canvas is on screen and the tab is visible.
+    let running = false
+    let onScreen = true
+    const start = () => {
+      if (animFrameIdRef.current) return
+      running = onScreen && document.visibilityState !== 'hidden'
+      if (!running && !isReducedMotionRef.current) return
+      animFrameIdRef.current = requestAnimationFrame(renderLoop)
+    }
+    const stop = () => {
+      running = false
+      cancelAnimationFrame(animFrameIdRef.current)
+      animFrameIdRef.current = 0
+    }
+    const sync = () => {
+      if (onScreen && document.visibilityState !== 'hidden') start()
+      else stop()
+    }
+    redrawRef.current = () => {
+      if (isReducedMotionRef.current) start()
+    }
+    const visibilityObserver =
+      typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver((entries) => {
+            onScreen = entries.some((e) => e.isIntersecting)
+            sync()
+          })
+        : null
+    visibilityObserver?.observe(container)
+    document.addEventListener('visibilitychange', sync)
+    resumeRef.current = sync
+    sync()
 
     return () => {
-      cancelAnimationFrame(animFrameIdRef.current)
+      stop()
+      redrawRef.current = () => {}
+      visibilityObserver?.disconnect()
+      document.removeEventListener('visibilitychange', sync)
       mediaQuery.removeEventListener('change', handleMotionChange)
       resizeObserver.disconnect()
       window.removeEventListener('mousemove', handlePointerMove)
@@ -223,9 +267,6 @@ export function FrameCalcBackground({
       <canvas
         ref={canvasRef}
         className="w-full h-full block pointer-events-none"
-        style={{
-          willChange: 'transform',
-        }}
       />
     </div>
   )

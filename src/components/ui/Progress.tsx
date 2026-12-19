@@ -39,7 +39,7 @@ export const Progress = React.forwardRef<HTMLDivElement, ProgressProps>(
     return (
       <div className="w-full space-y-1">
         {showLabel && (
-          <div className="flex justify-between text-xs text-zinc-500 font-medium">
+          <div className="flex justify-between text-xs text-zinc-600 font-medium">
             <span>Progress</span>
             <span className="tabular-nums">{Math.round(percentage)}%</span>
           </div>
@@ -52,7 +52,7 @@ export const Progress = React.forwardRef<HTMLDivElement, ProgressProps>(
             className,
           )}
           role="progressbar"
-          aria-valuenow={value}
+          aria-valuenow={Math.round(Math.min(Math.max(0, value), max))}
           aria-valuemin={0}
           aria-valuemax={max}
           {...props}

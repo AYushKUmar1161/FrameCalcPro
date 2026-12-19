@@ -1,5 +1,3 @@
-import { useEffect } from 'react'
-import { useParams } from 'react-router-dom'
 import { useProjectContext } from '../context/ProjectContext'
 import { useToast } from '../context/ToastContext'
 import { WallList } from '../components/walls/WallList'
@@ -7,67 +5,64 @@ import type { Wall } from '../types/project'
 import { generateId } from '../utils/id'
 
 export function WallsPage() {
-  const { id } = useParams<{ id: string }>()
-  const { loadProject, activeProject, saveProject } = useProjectContext()
+  const { activeProject, saveProject } = useProjectContext()
   const { showToast } = useToast()
 
-  useEffect(() => {
-    if (id && (!activeProject || activeProject.id !== id)) {
-      loadProject(id)
-    }
-  }, [id, activeProject, loadProject])
-
-  if (!activeProject) {
-    return <div className="flex items-center justify-center py-20"><p className="text-zinc-500">Loading…</p></div>
-  }
+  // ProjectLayout only renders this page once the project is loaded.
+  if (!activeProject) return null
 
   const handleAdd = (wall: Wall) => {
-    const updated = { ...activeProject, walls: [...activeProject.walls, wall] }
-    saveProject(updated)
-    showToast('Wall added.', 'success')
+    saveProject({ ...activeProject, walls: [...activeProject.walls, wall] })
+    showToast(`Added "${wall.name}".`, 'success')
   }
 
   const handleUpdate = (wall: Wall) => {
-    const updated = {
+    saveProject({
       ...activeProject,
       walls: activeProject.walls.map((w) => (w.id === wall.id ? wall : w)),
-    }
-    saveProject(updated)
-    showToast('Wall updated.', 'success')
+    })
+    showToast(`Updated "${wall.name}".`, 'success')
   }
 
   const handleDelete = (wallId: string) => {
-    const updated = {
+    const wall = activeProject.walls.find((w) => w.id === wallId)
+    const removedOpenings = activeProject.openings.filter((o) => o.wallId === wallId)
+    const removedIds = new Set(removedOpenings.map((o) => o.id))
+    saveProject({
       ...activeProject,
       walls: activeProject.walls.filter((w) => w.id !== wallId),
-      // Remove openings referencing deleted wall
-      openings: activeProject.openings.filter((o) => o.wallId !== wallId),
-    }
-    saveProject(updated)
-    showToast('Wall deleted.', 'success')
+      // Openings cannot exist without their wall.
+      openings: activeProject.openings.filter((o) => !removedIds.has(o.id)),
+    })
+    showToast(
+      removedOpenings.length > 0
+        ? `Deleted "${wall?.name ?? 'wall'}" and ${removedOpenings.length} opening${removedOpenings.length === 1 ? '' : 's'}.`
+        : `Deleted "${wall?.name ?? 'wall'}".`,
+      'success',
+    )
   }
 
   const handleDuplicate = (wall: Wall) => {
-    const dup: Wall = {
-      ...wall,
-      id: generateId(),
-      name: `${wall.name} (Copy)`,
-    }
-    const updated = { ...activeProject, walls: [...activeProject.walls, dup] }
-    saveProject(updated)
-    showToast('Wall duplicated.', 'success')
+    const names = new Set(activeProject.walls.map((w) => w.name))
+    const base = wall.name.replace(/ \(copy( \d+)?\)$/i, '')
+    let name = `${base} (copy)`
+    for (let n = 2; names.has(name); n++) name = `${base} (copy ${n})`
+    saveProject({
+      ...activeProject,
+      walls: [...activeProject.walls, { ...wall, id: generateId(), name }],
+    })
+    showToast(`Added "${name}". Openings were not copied.`, 'success')
   }
 
   return (
-    <div className="space-y-6">
-      <WallList
-        walls={activeProject.walls}
-        measurementSystem={activeProject.measurementSystem}
-        onAdd={handleAdd}
-        onUpdate={handleUpdate}
-        onDelete={handleDelete}
-        onDuplicate={handleDuplicate}
-      />
-    </div>
+    <WallList
+      walls={activeProject.walls}
+      openings={activeProject.openings}
+      measurementSystem={activeProject.measurementSystem}
+      onAdd={handleAdd}
+      onUpdate={handleUpdate}
+      onDelete={handleDelete}
+      onDuplicate={handleDuplicate}
+    />
   )
 }

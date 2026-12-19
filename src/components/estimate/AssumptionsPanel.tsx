@@ -1,6 +1,6 @@
 import type { CalculationAssumptions } from '../../types/estimate'
+import { DISCLAIMER } from '../../data/constants'
 import { Card } from '../ui/Card'
-import { Info } from 'lucide-react'
 
 interface AssumptionsPanelProps {
   assumptions: CalculationAssumptions
@@ -8,35 +8,37 @@ interface AssumptionsPanelProps {
 
 export function AssumptionsPanel({ assumptions }: AssumptionsPanelProps) {
   const items = [
-    { label: 'Stud Spacing', value: assumptions.studSpacing },
-    { label: 'Wall Thickness', value: assumptions.wallThickness },
-    { label: 'Top Plate', value: assumptions.topPlate },
-    { label: 'Waste Allowance', value: assumptions.wastePercent },
-    { label: 'Standard Stud Length', value: assumptions.standardStudLength },
-    { label: 'Standard Board Length', value: assumptions.standardBoardLength },
-    { label: 'Sheathing Sheet Size', value: assumptions.sheathingSheetSize },
-    { label: 'Header Construction', value: assumptions.headerConstruction },
-    { label: 'Rough Opening Allowance', value: assumptions.roughOpeningAllowance },
-    { label: 'Corner Framing', value: assumptions.cornerFraming },
+    { label: 'Stud spacing', value: assumptions.studSpacing },
+    { label: 'Wall thickness', value: assumptions.wallThickness },
+    { label: 'Top plate', value: assumptions.topPlate },
+    { label: 'Waste allowance', value: assumptions.wastePercent },
+    { label: 'Stud length', value: assumptions.standardStudLength },
+    { label: 'Board length', value: assumptions.standardBoardLength },
+    { label: 'Sheathing sheet size', value: assumptions.sheathingSheetSize },
+    { label: 'Headers', value: assumptions.headerConstruction },
+    { label: 'Rough opening allowance', value: assumptions.roughOpeningAllowance },
+    { label: 'Corners', value: assumptions.cornerFraming },
     { label: 'Blocking', value: assumptions.blocking },
-    { label: 'Fastener Estimation', value: assumptions.fastenerEstimation },
-    { label: 'Base Stud Formula', value: assumptions.baseStudFormula },
+    { label: 'Fasteners', value: assumptions.fastenerEstimation },
+    { label: 'Stud count formula', value: assumptions.baseStudFormula },
   ]
 
   return (
-    <Card title="Calculation Assumptions" description="These assumptions drive the estimate numbers.">
-      <div className="mb-3 flex items-start gap-2 rounded-md bg-brand-50 px-3 py-2 text-sm text-brand-800">
-        <Info className="mt-0.5 h-4 w-4 shrink-0" />
-        <span>Review these assumptions to understand how quantities were calculated.</span>
-      </div>
-      <dl className="space-y-3">
+    <Card
+      title="Assumptions"
+      description="How the quantities above were calculated. Change them in the project's Settings."
+    >
+      <dl className="grid grid-cols-1 gap-x-8 gap-y-4 md:grid-cols-2">
         {items.map(({ label, value }) => (
-          <div key={label} className="border-b border-zinc-100 pb-3 last:border-0">
-            <dt className="text-xs font-medium uppercase tracking-wide text-zinc-500">{label}</dt>
-            <dd className="mt-1 text-sm text-zinc-800">{value}</dd>
+          <div key={label} className="print-avoid-break min-w-0">
+            <dt className="text-sm font-medium text-zinc-600">{label}</dt>
+            <dd className="mt-0.5 text-sm text-zinc-900 break-words">{value}</dd>
           </div>
         ))}
       </dl>
+      <p className="mt-5 border-t border-zinc-100 pt-4 text-sm leading-relaxed text-zinc-600">
+        {DISCLAIMER}
+      </p>
     </Card>
   )
 }

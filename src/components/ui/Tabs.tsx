@@ -28,7 +28,7 @@ export function Tabs({
     return (
       <div
         className={cn(
-          'inline-flex items-center gap-1 rounded-xl bg-zinc-100/90 p-1 text-xs font-medium text-zinc-600',
+          'inline-flex items-center gap-1 rounded-xl bg-zinc-100 p-1 text-sm font-medium text-zinc-700',
           className,
         )}
         role="tablist"
@@ -38,12 +38,13 @@ export function Tabs({
           return (
             <button
               key={tab.id}
+              type="button"
               role="tab"
               aria-selected={isActive}
               disabled={tab.disabled}
               onClick={() => onChange(tab.id)}
               className={cn(
-                'flex items-center gap-2 rounded-lg px-3 py-1.5 transition-all duration-150 cursor-pointer select-none',
+                'flex min-h-9 max-sm:min-h-11 items-center gap-2 rounded-lg px-3 py-1.5 transition-colors duration-150 cursor-pointer select-none',
                 isActive
                   ? 'bg-white text-zinc-900 font-semibold shadow-2xs'
                   : 'hover:text-zinc-900 hover:bg-zinc-200/50',
@@ -66,7 +67,7 @@ export function Tabs({
 
   return (
     <div className={cn('border-b border-zinc-200/80', className)}>
-      <nav className="-mb-px flex space-x-6 overflow-x-auto scrollbar-none" aria-label="Tabs">
+      <div className="-mb-px flex space-x-6 overflow-x-auto scrollbar-none" role="tablist">
         {tabs.map((tab) => {
           const isActive = activeTab === tab.id
           return (
@@ -77,10 +78,10 @@ export function Tabs({
               disabled={tab.disabled}
               onClick={() => onChange(tab.id)}
               className={cn(
-                'group flex shrink-0 items-center gap-2 border-b-2 py-3 px-1 text-sm font-medium transition-all duration-150 cursor-pointer',
+                'group flex min-h-11 shrink-0 items-center gap-2 border-b-2 py-3 px-1 text-sm font-medium transition-colors duration-150 cursor-pointer',
                 isActive
-                  ? 'border-brand-500 text-brand-600 font-semibold'
-                  : 'border-transparent text-zinc-500 hover:border-zinc-300 hover:text-zinc-700',
+                  ? 'border-brand-600 text-brand-700 font-semibold'
+                  : 'border-transparent text-zinc-600 hover:border-zinc-300 hover:text-zinc-900',
                 tab.disabled && 'opacity-40 cursor-not-allowed',
               )}
             >
@@ -88,7 +89,7 @@ export function Tabs({
                 <span
                   className={cn(
                     'h-4 w-4 shrink-0 transition-colors',
-                    isActive ? 'text-brand-500' : 'text-zinc-400 group-hover:text-zinc-600',
+                    isActive ? 'text-brand-600' : 'text-zinc-500 group-hover:text-zinc-700',
                   )}
                 >
                   {tab.icon}
@@ -110,7 +111,7 @@ export function Tabs({
             </button>
           )
         })}
-      </nav>
+      </div>
     </div>
   )
 }

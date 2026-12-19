@@ -26,6 +26,19 @@
   }
 }
 
+/* Comparison table: the first column stays put while the rest scrolls. */
+.cutlist-sticky-first th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cutlist-bar-scroll {
+    scroll-behavior: auto;
+  }
+}
+
 @media print {
   @page {
     margin: 12mm;
@@ -71,5 +84,31 @@
 
   .cutlist-print-root thead {
     display: table-header-group;
+  }
+
+  .cutlist-print-root tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* Black and white only: no tints behind text, pure black ink. */
+  .cutlist-print-root,
+  .cutlist-print-root * {
+    color: #000 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+
+  .cutlist-print-root .cutlist-print-box {
+    display: inline-block;
+    width: 4.5mm;
+    height: 4.5mm;
+    border: 1.2pt solid #000;
+    vertical-align: middle;
+  }
+
+  .cutlist-print-root .cutlist-ticket-table td {
+    padding: 5px 6px;
+    font-size: 10pt;
   }
 }

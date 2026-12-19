@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ComponentType } from 'react'
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Route, Routes } from 'react-router-dom'
 import { ToastContainer } from './components/ui/Toast'
 import { AuthModal } from './components/auth/AuthModal'
 
@@ -33,15 +33,20 @@ const CalculatorPage = lazyNamed(() => import('./pages/CalculatorPage'), 'Calcul
 const HouseModelPage = lazyNamed(() => import('./pages/HouseModelPage'), 'HouseModelPage')
 const CutListPage = lazyNamed(() => import('./pages/CutListPage'), 'CutListPage')
 const PlanTakeoffPage = lazyNamed(() => import('./pages/PlanTakeoffPage'), 'PlanTakeoffPage')
+const NotFoundPage = lazyNamed(() => import('./pages/NotFoundPage'), 'NotFoundPage')
+const StandaloneNotFoundPage = lazyNamed(
+  () => import('./pages/NotFoundPage'),
+  'StandaloneNotFoundPage',
+)
 
 function RouteFallback() {
   return (
     <div
-      className="flex min-h-screen items-center justify-center bg-[#080C14]"
+      className="flex min-h-dvh items-center justify-center bg-[#FAF9F6]"
       role="status"
       aria-label="Loading"
     >
-      <div className="h-8 w-8 animate-spin rounded-full border-2 border-white/15 border-t-[#FF5F6D]" />
+      <span className="spinner" aria-hidden="true" />
     </div>
   )
 }
@@ -61,7 +66,6 @@ export function AppRouter() {
             <Route path="/dashboard" element={<DashboardPage />} />
             <Route path="/calculator" element={<CalculatorPage />} />
             <Route path="/house-model" element={<HouseModelPage />} />
-            <Route path="/ai-framing" element={<Navigate to="/house-model" replace />} />
             <Route path="/projects" element={<ProjectsPage />} />
             <Route path="/projects/new" element={<NewProjectPage />} />
 
@@ -78,12 +82,12 @@ export function AppRouter() {
               <Route path="settings" element={<SettingsPage />} />
               <Route path="wizard" element={<CalculatorPage />} />
               <Route path="house-model" element={<HouseModelPage />} />
-              <Route path="ai-framing" element={<Navigate to="house-model" replace />} />
+              <Route path="*" element={<NotFoundPage />} />
             </Route>
           </Route>
 
-          {/* Catch-all */}
-          <Route path="*" element={<Navigate to="/" replace />} />
+          {/* Unknown URLs get a real not-found page, not a silent redirect. */}
+          <Route path="*" element={<StandaloneNotFoundPage />} />
         </Routes>
       </Suspense>
       <ToastContainer />

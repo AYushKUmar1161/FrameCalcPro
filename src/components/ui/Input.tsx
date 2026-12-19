@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useId } from 'react'
 import { cn } from '../../lib/cn'
 
 export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
@@ -23,21 +23,22 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
     },
     ref,
   ) => {
-    const inputId = id ?? (label ? label.toLowerCase().replace(/\s+/g, '-') : undefined)
+    const generatedId = useId()
+    const inputId = id ?? generatedId
 
     return (
       <div className="space-y-1.5 w-full text-left">
         {label && (
           <label
             htmlFor={inputId}
-            className="block text-xs font-medium uppercase tracking-wider text-zinc-600"
+            className="block text-sm font-medium text-zinc-700"
           >
             {label}
           </label>
         )}
         <div className="relative flex items-center">
           {leftIcon && (
-            <div className="pointer-events-none absolute left-3 flex items-center text-zinc-400">
+            <div className="pointer-events-none absolute left-3 flex items-center text-zinc-500">
               {leftIcon}
             </div>
           )}
@@ -46,13 +47,13 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
             id={inputId}
             style={{ colorScheme: 'light', ...props.style }}
             className={cn(
-              'w-full rounded-lg border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 transition-all duration-150',
-              'focus:border-brand-500 focus:outline-hidden focus:ring-3 focus:ring-brand-500/15',
-              'disabled:bg-zinc-50 disabled:text-zinc-400 disabled:cursor-not-allowed',
+              'w-full min-h-11 sm:min-h-10 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-base sm:text-sm text-zinc-900 placeholder:text-zinc-500 transition-colors duration-150',
+              'focus:border-brand-600 focus:outline-hidden focus:ring-3 focus:ring-brand-500/25',
+              'disabled:bg-zinc-100 disabled:text-zinc-500 disabled:cursor-not-allowed',
               'autofill:bg-white autofill:text-zinc-900 autofill:shadow-[inset_0_0_0px_1000px_white]',
               leftIcon ? 'pl-9' : '',
               rightElement ? 'pr-12' : '',
-              error ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-500/15 text-rose-900' : '',
+              error ? 'border-rose-600 focus:border-rose-600 focus:ring-rose-500/25' : '',
               className,
             )}
             aria-invalid={!!error}
@@ -66,18 +67,18 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
             {...props}
           />
           {rightElement && (
-            <div className="absolute right-3 flex items-center text-xs font-medium text-zinc-400">
+            <div className="pointer-events-none absolute right-3 flex items-center text-sm font-medium text-zinc-600">
               {rightElement}
             </div>
           )}
         </div>
         {hint && !error && (
-          <p id={`${inputId}-hint`} className="text-xs text-zinc-500">
+          <p id={`${inputId}-hint`} className="text-sm text-zinc-600">
             {hint}
           </p>
         )}
         {error && (
-          <p id={`${inputId}-error`} className="text-xs font-medium text-rose-600" role="alert">
+          <p id={`${inputId}-error`} className="text-sm font-medium text-rose-700" role="alert">
             {error}
           </p>
         )}

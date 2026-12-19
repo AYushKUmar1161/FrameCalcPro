@@ -1,19 +1,23 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
   type ReactNode,
 } from 'react'
 import type { User, Session } from '@supabase/supabase-js'
 import { supabase, isSupabaseConfigured } from '../services/supabaseClient'
-import {
-  registerLocalAccount,
-  verifyLocalCredentials,
-  seedDemoAccount,
-  findAccountByEmail,
-  type StoredAccount,
-} from '../services/authSecurity'
+
+/**
+ * Authentication is Supabase Auth or nothing.
+ *
+ * When Supabase is not configured there are no accounts at all: `user` stays
+ * null, the sign-in dialog never opens and every auth call returns an error.
+ * Earlier builds kept "accounts" in localStorage; those protected nothing and
+ * are removed on start-up.
+ */
 
 export interface SignUpDetails {
   email: string
@@ -22,261 +26,172 @@ export interface SignUpDetails {
   companyName?: string
 }
 
+export interface AuthResult {
+  error: Error | null
+  /** Sign-up succeeded but the address must be confirmed by email before signing in. */
+  needsEmailConfirmation?: boolean
+}
+
+export type AuthModalMode = 'signin' | 'signup'
+
 export interface AuthContextValue {
   user: User | null
   session: Session | null
   loading: boolean
+  /** True only when real Supabase credentials are present. */
   isConfigured: boolean
   authModalOpen: boolean
-  authModalMode: 'signin' | 'signup'
+  authModalMode: AuthModalMode
   setAuthModalOpen: (open: boolean) => void
-  openAuthModal: (mode?: 'signin' | 'signup') => void
-  signInWithEmail: (email: string, password: string, rememberMe?: boolean) => Promise<{ error: Error | null }>
-  signUpWithDetails: (details: SignUpDetails) => Promise<{ error: Error | null }>
-  signUpWithEmail: (email: string, password: string) => Promise<{ error: Error | null }>
-  signInAsGuest: (guestEmail?: string) => Promise<{ error: Error | null }>
+  /** Opens the sign-in dialog. Does nothing when accounts are unavailable. */
+  openAuthModal: (mode?: AuthModalMode) => void
+  signInWithEmail: (email: string, password: string) => Promise<AuthResult>
+  signUpWithDetails: (details: SignUpDetails) => Promise<AuthResult>
+  signUpWithEmail: (email: string, password: string) => Promise<AuthResult>
   signOut: () => Promise<void>
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
 
-function convertStoredAccountToUser(account: StoredAccount): User {
-  return {
-    id: account.id,
-    app_metadata: { provider: 'email', role: account.role },
-    user_metadata: {
-      full_name: account.fullName,
-      company_name: account.companyName,
-      email: account.email,
-    },
-    aud: 'authenticated',
-    confirmation_sent_at: '',
-    recovery_sent_at: '',
-    email_change_sent_at: '',
-    new_email: '',
-    invited_at: '',
-    action_link: '',
-    email: account.email,
-    phone: '',
-    created_at: account.createdAt,
-    confirmed_at: account.createdAt,
-    email_confirmed_at: account.createdAt,
-    phone_confirmed_at: '',
-    last_sign_in_at: account.lastLoginAt,
-    role: 'authenticated',
-    updated_at: new Date().toISOString(),
-    identities: [],
-    factors: [],
-  } as User
-}
+const NOT_CONFIGURED = 'Accounts are not available in this installation. Projects are saved on this device.'
 
-function createLocalSession(user: User): Session {
-  return {
-    access_token: 'fcp-jwt-' + Math.random().toString(36).substring(2, 15),
-    token_type: 'bearer',
-    expires_in: 86400,
-    expires_at: Math.floor(Date.now() / 1000) + 86400,
-    refresh_token: 'fcp-refresh-' + Math.random().toString(36).substring(2, 15),
-    user,
-  } as Session
+/** Keys written by the retired local-account feature. */
+const LEGACY_KEYS = ['framecalcpro_local_user', 'framecalcpro_accounts_db']
+
+function removeLegacyLocalAccounts(): void {
+  try {
+    for (const key of LEGACY_KEYS) {
+      localStorage.removeItem(key)
+      sessionStorage.removeItem(key)
+    }
+  } catch {
+    // Storage unavailable: nothing to clean up.
+  }
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null)
-  const [session, setSession] = useState<Session | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [authModalOpen, setAuthModalOpen] = useState(false)
-  const [authModalMode, setAuthModalMode] = useState<'signin' | 'signup'>('signin')
   const isConfigured = isSupabaseConfigured()
-
-  const openAuthModal = (mode: 'signin' | 'signup' = 'signin') => {
-    setAuthModalMode(mode)
-    setAuthModalOpen(true)
-  }
+  const [session, setSession] = useState<Session | null>(null)
+  // Only a configured client has a session to wait for.
+  const [loading, setLoading] = useState(isConfigured)
+  const [authModalOpen, setAuthModalOpenState] = useState(false)
+  const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('signin')
 
   useEffect(() => {
-    // Seed default demo estimator account in local security store
-    seedDemoAccount().catch((err) => console.warn('Demo account seed error:', err))
+    removeLegacyLocalAccounts()
+    if (!isConfigured) return
 
-    if (!isConfigured) {
-      // Check for locally saved user session
-      try {
-        let savedUserStr: string | null = null
-        if (typeof localStorage !== 'undefined') {
-          savedUserStr = localStorage.getItem('framecalcpro_local_user')
-        }
-        if (!savedUserStr && typeof sessionStorage !== 'undefined') {
-          savedUserStr = sessionStorage.getItem('framecalcpro_local_user')
-        }
+    let active = true
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (!active) return
+        setSession(data.session)
+        setLoading(false)
+      })
+      .catch(() => {
+        if (active) setLoading(false)
+      })
 
-        if (savedUserStr) {
-          const parsed = JSON.parse(savedUserStr) as User
-          if (parsed && parsed.email) {
-            setUser(parsed)
-            setSession(createLocalSession(parsed))
-          }
-        }
-      } catch (err) {
-        console.warn('Failed to parse local user session:', err)
-      }
-      setLoading(false)
-      return
-    }
-
-    // Get current session from live Supabase
-    supabase.auth.getSession().then(({ data: { session: currentSession } }) => {
-      setSession(currentSession)
-      setUser(currentSession?.user ?? null)
-      setLoading(false)
-    })
-
-    // Listen for auth state changes
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, newSession) => {
+    const { data } = supabase.auth.onAuthStateChange((_event, newSession) => {
       setSession(newSession)
-      setUser(newSession?.user ?? null)
       setLoading(false)
     })
 
     return () => {
-      subscription.unsubscribe()
+      active = false
+      data.subscription.unsubscribe()
     }
   }, [isConfigured])
 
-  const signInWithEmail = async (email: string, password: string, rememberMe = true) => {
-    if (!isConfigured) {
-      // Authenticate against salted SHA-256 local database
-      const verifyRes = await verifyLocalCredentials(email, password)
-      if (!verifyRes.success || !verifyRes.account) {
-        return { error: new Error(verifyRes.error || 'Authentication failed. Please check credentials.') }
-      }
-
-      const localUser = convertStoredAccountToUser(verifyRes.account)
-      try {
-        const serialized = JSON.stringify(localUser)
-        if (rememberMe && typeof localStorage !== 'undefined') {
-          localStorage.setItem('framecalcpro_local_user', serialized)
-        } else if (typeof sessionStorage !== 'undefined') {
-          sessionStorage.setItem('framecalcpro_local_user', serialized)
-        }
-      } catch (e) {
-        console.warn('Could not save user session to storage', e)
-      }
-
-      setUser(localUser)
-      setSession(createLocalSession(localUser))
-      return { error: null }
-    }
-
-    const { error } = await supabase.auth.signInWithPassword({ email, password })
-    return { error: error ? new Error(error.message) : null }
-  }
-
-  const signUpWithDetails = async (details: SignUpDetails) => {
-    if (!isConfigured) {
-      // Register with salted SHA-256 hash in local security store
-      const regRes = await registerLocalAccount({
-        email: details.email,
-        password: details.password,
-        fullName: details.fullName,
-        companyName: details.companyName,
-      })
-
-      if (!regRes.success || !regRes.account) {
-        return { error: new Error(regRes.error || 'Account registration failed.') }
-      }
-
-      const localUser = convertStoredAccountToUser(regRes.account)
-      try {
-        if (typeof localStorage !== 'undefined') {
-          localStorage.setItem('framecalcpro_local_user', JSON.stringify(localUser))
-        }
-      } catch (e) {
-        console.warn('Could not save user session to storage', e)
-      }
-
-      setUser(localUser)
-      setSession(createLocalSession(localUser))
-      return { error: null }
-    }
-
-    const { error } = await supabase.auth.signUp({
-      email: details.email,
-      password: details.password,
-      options: {
-        data: {
-          full_name: details.fullName,
-          company_name: details.companyName,
-        },
-      },
-    })
-    return { error: error ? new Error(error.message) : null }
-  }
-
-  const signUpWithEmail = async (email: string, password: string) => {
-    return signUpWithDetails({
-      email,
-      password,
-      fullName: email.split('@')[0],
-    })
-  }
-
-  const signInAsGuest = async (guestEmail = 'estimator@framecalcpro.com') => {
-    // Check if demo/guest account exists in local store; if not, create it
-    const existing = findAccountByEmail(guestEmail)
-    if (!existing) {
-      await registerLocalAccount({
-        email: guestEmail,
-        password: 'GuestPassword2026!',
-        fullName: 'Guest Estimator',
-        companyName: 'FrameCalcPro Field Office',
-      })
-    }
-    return signInWithEmail(guestEmail, 'GuestPassword2026!')
-  }
-
-  const signOut = async () => {
-    if (isConfigured) {
-      await supabase.auth.signOut()
-    }
-    try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.removeItem('framecalcpro_local_user')
-      }
-      if (typeof sessionStorage !== 'undefined') {
-        sessionStorage.removeItem('framecalcpro_local_user')
-      }
-    } catch (e) {
-      console.warn('Could not remove user from storage', e)
-    }
-    setUser(null)
-    setSession(null)
-  }
-
-  return (
-    <AuthContext.Provider
-      value={{
-        user,
-        session,
-        loading,
-        isConfigured,
-        authModalOpen,
-        authModalMode,
-        setAuthModalOpen,
-        openAuthModal,
-        signInWithEmail,
-        signUpWithDetails,
-        signUpWithEmail,
-        signInAsGuest,
-        signOut,
-      }}
-    >
-      {children}
-    </AuthContext.Provider>
+  const setAuthModalOpen = useCallback(
+    (open: boolean) => setAuthModalOpenState(open && isConfigured),
+    [isConfigured],
   )
+
+  const openAuthModal = useCallback(
+    (mode: AuthModalMode = 'signin') => {
+      if (!isConfigured) return
+      setAuthModalMode(mode)
+      setAuthModalOpenState(true)
+    },
+    [isConfigured],
+  )
+
+  const signInWithEmail = useCallback(
+    async (email: string, password: string): Promise<AuthResult> => {
+      if (!isConfigured) return { error: new Error(NOT_CONFIGURED) }
+      const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password })
+      return { error: error ? new Error(error.message) : null }
+    },
+    [isConfigured],
+  )
+
+  const signUpWithDetails = useCallback(
+    async (details: SignUpDetails): Promise<AuthResult> => {
+      if (!isConfigured) return { error: new Error(NOT_CONFIGURED) }
+      const { data, error } = await supabase.auth.signUp({
+        email: details.email.trim(),
+        password: details.password,
+        options: {
+          data: {
+            full_name: details.fullName.trim(),
+            company_name: details.companyName?.trim() || undefined,
+          },
+        },
+      })
+      if (error) return { error: new Error(error.message) }
+      return { error: null, needsEmailConfirmation: !data.session }
+    },
+    [isConfigured],
+  )
+
+  const signUpWithEmail = useCallback(
+    (email: string, password: string) =>
+      signUpWithDetails({ email, password, fullName: email.split('@')[0] ?? '' }),
+    [signUpWithDetails],
+  )
+
+  const signOut = useCallback(async () => {
+    if (!isConfigured) return
+    await supabase.auth.signOut()
+    setSession(null)
+  }, [isConfigured])
+
+  const value = useMemo<AuthContextValue>(
+    () => ({
+      user: isConfigured ? (session?.user ?? null) : null,
+      session: isConfigured ? session : null,
+      loading,
+      isConfigured,
+      authModalOpen: authModalOpen && isConfigured,
+      authModalMode,
+      setAuthModalOpen,
+      openAuthModal,
+      signInWithEmail,
+      signUpWithDetails,
+      signUpWithEmail,
+      signOut,
+    }),
+    [
+      session,
+      loading,
+      isConfigured,
+      authModalOpen,
+      authModalMode,
+      setAuthModalOpen,
+      openAuthModal,
+      signInWithEmail,
+      signUpWithDetails,
+      signUpWithEmail,
+      signOut,
+    ],
+  )
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 
+// eslint-disable-next-line react/only-export-components -- hook lives beside its provider
 export function useAuth(): AuthContextValue {
   const context = useContext(AuthContext)
   if (!context) {

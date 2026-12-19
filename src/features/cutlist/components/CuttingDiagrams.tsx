@@ -25,7 +25,7 @@ export function SizeErrors({ plan, system }: { plan: SizePlan; system: Measureme
         if (error.kind === 'no-stock') {
           return (
             <Alert key={index} variant="destructive" title={`${plan.label}: no stock length enabled`}>
-              {plan.pieces.length} piece{plan.pieces.length !== 1 ? 's' : ''} of {plan.label} cannot be
+              {plan.unplacedPieces} piece{plan.unplacedPieces !== 1 ? 's' : ''} of {plan.label} cannot be
               planned. Enable at least one stock length for this size in the settings.
             </Alert>
           )
@@ -47,8 +47,8 @@ export function SizeErrors({ plan, system }: { plan: SizePlan; system: Measureme
           >
             <p>
               The longest usable board is {formatCutLength(error.maxUsableIn, system)}. These pieces are
-              not in the order below. Enable a longer stock length, reduce the end trim, or change the
-              opening.
+              not in the order below. Enable or add a longer stock length, reduce the end trim, or change
+              the wall or opening.
             </p>
             <ul className="mt-1.5 list-disc pl-4">
               {Array.from(byLength.values()).map((entry, i) => (
@@ -94,7 +94,11 @@ function SizeSection({ plan, wallFilter, kerfIn, system }: SizeSectionProps) {
   return (
     <Card
       title={`${plan.label} lumber`}
-      description={`${totals.boards} board${totals.boards !== 1 ? 's' : ''} · ${formatRunLength(totals.purchasedIn, system)} bought · ${formatPercent(totals.wastePercent)} waste`}
+      description={`${totals.boards} board${totals.boards !== 1 ? 's' : ''} to buy · ${formatRunLength(totals.purchasedIn, system)}${
+        totals.inventoryBoards > 0
+          ? ` · ${totals.inventoryBoards} offcut${totals.inventoryBoards !== 1 ? 's' : ''} on hand used`
+          : ''
+      } · ${formatPercent(totals.wastePercent)} waste`}
       action={
         plan.result.errors.length > 0 ? (
           <Badge variant="destructive">
@@ -114,7 +118,7 @@ function SizeSection({ plan, wallFilter, kerfIn, system }: SizeSectionProps) {
         ) : (
           <>
             {wallFilter !== 'all' && (
-              <p className="text-xs text-zinc-500">
+              <p className="text-sm text-zinc-600">
                 {boardCount} of {plan.boards.length} boards carry pieces for this wall. Cuts for other
                 walls are shown faded.
               </p>
@@ -128,10 +132,10 @@ function SizeSection({ plan, wallFilter, kerfIn, system }: SizeSectionProps) {
             </ul>
             {groups.length > limit && (
               <div className="flex flex-wrap items-center gap-3 border-t border-zinc-100 pt-4">
-                <Button variant="secondary" size="sm" onClick={() => setLimit((n) => n + PAGE_SIZE)}>
+                <Button variant="secondary" className="h-11 sm:h-9" onClick={() => setLimit((n) => n + PAGE_SIZE)}>
                   Show {Math.min(PAGE_SIZE, groups.length - limit)} more layouts
                 </Button>
-                <Button variant="ghost" size="sm" onClick={() => setLimit(groups.length)}>
+                <Button variant="ghost" className="h-11 sm:h-9" onClick={() => setLimit(groups.length)}>
                   Show all {groups.length}
                 </Button>
                 <span className="text-xs text-zinc-500">
@@ -180,6 +184,7 @@ export function CuttingDiagrams({ plan, walls, kerfIn, system }: CuttingDiagrams
           <Select
             id="cutlist-filter-size"
             label="Lumber size"
+            className="min-h-11"
             options={sizeOptions}
             value={activeSize}
             onChange={(e) => setSizeFilter(e.target.value)}
@@ -187,12 +192,13 @@ export function CuttingDiagrams({ plan, walls, kerfIn, system }: CuttingDiagrams
           <Select
             id="cutlist-filter-wall"
             label="Wall"
+            className="min-h-11"
             options={wallOptions}
             value={activeWall}
             onChange={(e) => setWallFilter(e.target.value)}
           />
         </div>
-        <ul className="mt-4 flex flex-wrap gap-x-4 gap-y-1.5 text-[11px] text-zinc-600" aria-label="Diagram legend">
+        <ul className="mt-4 flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-zinc-700" aria-label="Diagram legend">
           {ROLE_LEGEND.map((entry) => (
             <li key={entry.role} className="flex items-center gap-1.5">
               <svg width="14" height="10" aria-hidden="true">
@@ -214,8 +220,9 @@ export function CuttingDiagrams({ plan, walls, kerfIn, system }: CuttingDiagrams
             Saw cut ({formatCutLength(kerfIn, system)} kerf, not to scale)
           </li>
         </ul>
-        <p className="mt-2 text-[11px] text-zinc-500">
+        <p className="mt-2 text-sm text-zinc-600">
           Boards are drawn to one scale per lumber size. Identical layouts are grouped and marked × N.
+          Select a cut for its details; on a narrow screen, swipe a board sideways to see all of it.
         </p>
       </div>
 

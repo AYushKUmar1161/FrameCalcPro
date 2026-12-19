@@ -21,6 +21,12 @@ export interface StudBreakdown {
   totalWithWaste: number
 }
 
+/**
+ * Plate lengths (`*LinearFeet`) are reported in the project's own length unit
+ * — feet for imperial projects, metres for metric ones — because the cut list
+ * reconciles against them in that unit. Board counts are always correct for
+ * the configured board length regardless of the measurement system.
+ */
 export interface PlateBreakdown {
   bottomPlateLinearFeet: number
   topPlateLinearFeet: number
@@ -38,6 +44,9 @@ export interface HeaderBreakdown {
   quantity: number
   linearFeet: number
   linearFeetWithWaste: number
+  /** 8 ft boards needed for this header size, before and after waste. */
+  boardsRequired: number
+  boardsWithWaste: number
   unitCost: number
   totalCost: number
 }
@@ -65,6 +74,7 @@ export interface SheathingBreakdown {
   sheathingType: string
 }
 
+/** Blocking lengths are always in feet. */
 export interface BlockingBreakdown {
   linearFeet: number
   linearFeetWithWaste: number
@@ -83,6 +93,7 @@ export interface MaterialLine {
   size: string
   quantity: number
   quantityWithWaste: number
+  /** Running length in feet (0 when not applicable); convert for metric display. */
   linearFeet: number
   unitCost: number
   totalCost: number
@@ -91,8 +102,14 @@ export interface MaterialLine {
 }
 
 export interface GeometryTotals {
+  /** Sum of wall lengths in the project's own unit (ft or m). */
   totalWallLength: number
+  /** Sum of wall lengths in feet. */
+  totalWallLengthFt: number
+  /** Gross wall area in square feet. */
   totalWallArea: number
+  /** Gross wall area in the project's own unit (sq ft or sq m). */
+  totalWallAreaDisplay: number
   wallCount: number
   openingCount: number
 }

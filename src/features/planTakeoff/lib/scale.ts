@@ -1,5 +1,5 @@
 import { distance } from './geometry'
-import type { PlanScale, Point } from './types'
+import type { PlanScale, Point, ScaleCheck } from './types'
 
 /** PDF user space is 72 points per inch. */
 export const PDF_POINTS_PER_INCH = 72
@@ -107,4 +107,54 @@ export function pdfRenderScale(
   const longest = Math.max(pageWidthPt, pageHeightPt)
   if (!(longest > 0)) return preferred
   return Math.min(preferred, maxDimension / longest)
+}
+
+export type ScaleCheckVerdict = 'match' | 'close' | 'mismatch'
+
+/** A second dimension within this of the scale counts as confirming it. */
+export const SCALE_CHECK_MATCH_PCT = 0.5
+/** Beyond this the scale (or the drawing) should not be trusted. */
+export const SCALE_CHECK_CLOSE_PCT = 2
+
+/**
+ * Signed difference, in percent, between what a second dimension measured at
+ * the current scale and the real length typed for it. Positive means the
+ * plan reads long. Null when either length is not a positive number.
+ */
+export function scaleCheckDifferencePct(check: ScaleCheck): number | null {
+  if (!(check.expectedIn > 0) || !(check.measuredIn > 0)) return null
+  if (!Number.isFinite(check.expectedIn) || !Number.isFinite(check.measuredIn)) return null
+  return ((check.measuredIn - check.expectedIn) / check.expectedIn) * 100
+}
+
+/** `1.5%`; differences that round to nothing read as `0.0%`. */
+export function formatDifferencePct(differencePct: number): string {
+  const size = Math.abs(differencePct)
+  return `${size < 0.05 ? '0.0' : size.toFixed(1)}%`
+}
+
+export function scaleCheckVerdict(differencePct: number): ScaleCheckVerdict {
+  const size = Math.abs(differencePct)
+  if (size <= SCALE_CHECK_MATCH_PCT) return 'match'
+  if (size <= SCALE_CHECK_CLOSE_PCT) return 'close'
+  return 'mismatch'
+}
+
+/**
+ * How far off a traced length can be from click precision alone: each end of
+ * a wall is placed to within about `clickErrorPx` plan pixels.
+ */
+export function clickPrecisionInches(scale: PlanScale, clickErrorPx = 1.5): number {
+  return (2 * clickErrorPx) / scale.pixelsPerInch
+}
+
+/**
+ * Relative error a hand calibration can carry from the two clicks that set
+ * it, in percent. Null for preset scales or when the reference is unknown.
+ */
+export function calibrationErrorPct(scale: PlanScale, clickErrorPx = 1.5): number | null {
+  if (scale.source !== 'calibration' || !(scale.referencePixels && scale.referencePixels > 0)) {
+    return null
+  }
+  return ((2 * clickErrorPx) / scale.referencePixels) * 100
 }

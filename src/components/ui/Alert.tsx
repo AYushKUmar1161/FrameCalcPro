@@ -6,6 +6,8 @@ export interface AlertProps extends React.HTMLAttributes<HTMLDivElement> {
   variant?: 'default' | 'info' | 'warning' | 'destructive' | 'brand'
   icon?: React.ReactNode
   title?: string
+  /** ARIA role. Defaults to "alert" for warnings/errors and "note" otherwise. */
+  role?: string
 }
 
 export const Alert = React.forwardRef<HTMLDivElement, AlertProps>(
@@ -16,23 +18,24 @@ export const Alert = React.forwardRef<HTMLDivElement, AlertProps>(
       icon,
       title,
       children,
+      role,
       ...props
     },
     ref,
   ) => {
     const defaultIcons = {
-      default: <Info className="h-4 w-4" />,
-      info: <Info className="h-4 w-4 text-blue-600" />,
-      warning: <AlertTriangle className="h-4 w-4 text-amber-600" />,
-      destructive: <AlertCircle className="h-4 w-4 text-rose-600" />,
-      brand: <CheckCircle2 className="h-4 w-4 text-brand-600" />,
+      default: <Info className="h-4 w-4" aria-hidden="true" />,
+      info: <Info className="h-4 w-4 text-blue-700" aria-hidden="true" />,
+      warning: <AlertTriangle className="h-4 w-4 text-amber-700" aria-hidden="true" />,
+      destructive: <AlertCircle className="h-4 w-4 text-rose-700" aria-hidden="true" />,
+      brand: <CheckCircle2 className="h-4 w-4 text-brand-700" aria-hidden="true" />,
     }
 
     const variants = {
       default: 'bg-zinc-50 border-zinc-200 text-zinc-900',
-      info: 'bg-blue-50/70 border-blue-200 text-blue-900',
-      warning: 'bg-amber-50/70 border-amber-200 text-amber-900',
-      destructive: 'bg-rose-50/70 border-rose-200 text-rose-900',
+      info: 'bg-blue-50 border-blue-200 text-blue-950',
+      warning: 'bg-amber-50 border-amber-200 text-amber-950',
+      destructive: 'bg-rose-50 border-rose-200 text-rose-950',
       brand: 'bg-brand-50/60 border-brand-200 text-brand-950',
     }
 
@@ -41,7 +44,7 @@ export const Alert = React.forwardRef<HTMLDivElement, AlertProps>(
     return (
       <div
         ref={ref}
-        role="alert"
+        role={role ?? (variant === 'warning' || variant === 'destructive' ? 'alert' : 'note')}
         className={cn(
           'relative w-full rounded-xl border p-4 text-sm flex gap-3',
           variants[variant],
@@ -50,13 +53,13 @@ export const Alert = React.forwardRef<HTMLDivElement, AlertProps>(
         {...props}
       >
         {renderedIcon && <div className="shrink-0 mt-0.5">{renderedIcon}</div>}
-        <div className="flex-1 space-y-1">
+        <div className="min-w-0 flex-1 space-y-1">
           {title && (
-            <h5 className="font-semibold leading-none tracking-tight">
+            <p className="font-semibold leading-snug tracking-tight">
               {title}
-            </h5>
+            </p>
           )}
-          <div className="text-xs leading-relaxed opacity-90">{children}</div>
+          <div className="text-sm leading-relaxed">{children}</div>
         </div>
       </div>
     )

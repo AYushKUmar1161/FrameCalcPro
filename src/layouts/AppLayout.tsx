@@ -1,509 +1,787 @@
-import { useState } from 'react'
-import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { BrandLogo } from '../components/ui/BrandLogo'
+import { useEffect, useRef, useState } from 'react'
+import { Link, NavLink, Outlet, useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
+  AlertTriangle,
   Box,
   Calculator,
+  Check,
+  ChevronLeft,
   ChevronRight,
   ClipboardList,
   Cloud,
+  CloudOff,
+  DoorOpen,
   Download,
   DraftingCompass,
+  FileOutput,
   FolderKanban,
-  HelpCircle,
-  Home,
+  HardDrive,
   LayoutDashboard,
-  Layers,
+  ListChecks,
+  LogIn,
   LogOut,
   Menu,
   MoreVertical,
-  Package,
   Plus,
-  Printer,
-  Save,
+  RefreshCw,
   Scissors,
   Settings,
-  ShieldAlert,
-  ShieldCheck,
-  Sparkles,
-  Users,
+  Tags,
+  Upload,
+  Wand2,
   X,
+  type LucideIcon,
 } from 'lucide-react'
+import { BrandLogo } from '../components/ui/BrandLogo'
+import { Button } from '../components/ui/Button'
+import { Dropdown, type DropdownItem } from '../components/ui/Dropdown'
+import { EmptyState } from '../components/ui/EmptyState'
+import { Modal } from '../components/ui/Modal'
+import { CurrencySelect } from '../components/workspace/CurrencySelect'
 import { cn } from '../lib/cn'
-import { useIsMobile } from '../hooks/useMediaQuery'
+import { useDialog } from '../hooks/useDialog'
+import { useIsDesktop } from '../hooks/useMediaQuery'
+import { useCurrency } from '../hooks/useCurrency'
+import { useBackup } from '../hooks/useBackup'
 import { useProjectContext } from '../context/ProjectContext'
 import { useAuth } from '../context/AuthContext'
-import { useToast } from '../context/ToastContext'
-import { Button } from '../components/ui/Button'
-import { Tooltip } from '../components/ui/Tooltip'
-import { Dropdown } from '../components/ui/Dropdown'
+import { downloadTextFile } from '../services/exportService'
 
-const primaryNavItems = [
+interface NavItem {
+  to: string
+  label: string
+  icon: LucideIcon
+  end?: boolean
+}
+
+const WORKSPACE_NAV: NavItem[] = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { to: '/house-model', label: '3D House Model', icon: Box },
-  { to: '/calculator', label: 'Step-by-Step Calculator', icon: Calculator },
-  { to: '/projects', label: 'Project Library', icon: FolderKanban },
+  { to: '/projects', label: 'Projects', icon: FolderKanban },
+  { to: '/calculator', label: 'Quick calculator', icon: Calculator },
+  { to: '/house-model', label: '3D house model', icon: Box },
 ]
 
-export function AppLayout() {
-  const [sidebarOpen, setSidebarOpen] = useState(false)
-  const isMobile = useIsMobile()
-  const location = useLocation()
-  const navigate = useNavigate()
-  const { activeProject: ctxActiveProject, projects, saveProject } = useProjectContext()
-  const { user, openAuthModal, isConfigured, signOut } = useAuth()
-  const { showToast } = useToast()
+/** The sections of one project, in working order. Used by the sidebar and the tab strip. */
+const PROJECT_SECTIONS: { path: string; label: string; icon: LucideIcon }[] = [
+  { path: '', label: 'Overview', icon: LayoutDashboard },
+  { path: 'plan-takeoff', label: 'Plan takeoff', icon: DraftingCompass },
+  { path: 'walls', label: 'Walls', icon: ClipboardList },
+  { path: 'openings', label: 'Openings', icon: DoorOpen },
+  { path: 'materials', label: 'Prices', icon: Tags },
+  { path: 'estimate', label: 'Estimate', icon: ListChecks },
+  { path: 'cut-list', label: 'Cut list', icon: Scissors },
+  { path: 'house-model', label: '3D model', icon: Box },
+  { path: 'wizard', label: 'Guided setup', icon: Wand2 },
+  { path: 'export', label: 'Export', icon: FileOutput },
+  { path: 'settings', label: 'Settings', icon: Settings },
+]
 
-  const handleSignOut = async () => {
-    await signOut()
-    showToast('Logged out successfully.', 'info')
+const TOP_LEVEL_TITLES: Record<string, string> = {
+  dashboard: 'Dashboard',
+  projects: 'Projects',
+  calculator: 'Quick calculator',
+  'house-model': '3D house model',
+}
+
+function projectSectionNav(id: string): NavItem[] {
+  return PROJECT_SECTIONS.map(({ path, label, icon }) => ({
+    to: path ? `/projects/${id}/${path}` : `/projects/${id}`,
+    label,
+    icon,
+    end: path === '',
+  }))
+}
+
+interface Crumb {
+  label: string
+  to?: string
+}
+
+/** Breadcrumb trail for the current URL. The last crumb is the current page. */
+function useBreadcrumbs(): Crumb[] {
+  const { pathname } = useLocation()
+  const { projects } = useProjectContext()
+  const parts = pathname.split('/').filter(Boolean)
+
+  if (parts[0] !== 'projects') {
+    return [{ label: TOP_LEVEL_TITLES[parts[0] ?? ''] ?? 'Page not found' }]
+  }
+  if (parts.length === 1) return [{ label: 'Projects' }]
+  if (parts[1] === 'new' && parts.length === 2) {
+    return [{ label: 'Projects', to: '/projects' }, { label: 'New project' }]
   }
 
-  // Generate breadcrumb items
-  const pathParts = location.pathname.split('/').filter(Boolean)
-  const isProjectSubRoute = pathParts[0] === 'projects' && pathParts.length >= 2
-  const projectId = isProjectSubRoute ? pathParts[1] : null
-  const activeProject = projectId ? projects.find((p) => p.id === projectId) ?? ctxActiveProject : ctxActiveProject
-  const subSection = isProjectSubRoute && pathParts.length >= 3 ? pathParts[2] : null
-
-  const handleSave = () => {
-    if (activeProject) {
-      saveProject(activeProject)
-      showToast(`Project "${activeProject.name}" saved!`, 'success')
-    } else {
-      showToast('All changes are up to date.', 'info')
-    }
+  const project = projects.find((p) => p.id === parts[1])
+  const crumbs: Crumb[] = [{ label: 'Projects', to: '/projects' }]
+  if (!project) {
+    crumbs.push({ label: 'Project not found' })
+    return crumbs
   }
+  if (parts.length === 2) {
+    crumbs.push({ label: project.name })
+    return crumbs
+  }
+  crumbs.push({ label: project.name, to: `/projects/${project.id}` })
+  const section = PROJECT_SECTIONS.find((s) => s.path === parts[2])
+  crumbs.push({ label: section?.label ?? 'Page not found' })
+  return crumbs
+}
 
-  const sidebarContent = (
-    <aside
-      className={cn(
-        'flex h-full flex-col bg-white border-r border-zinc-200/80 z-40',
-        isMobile
-          ? 'fixed inset-y-0 left-0 w-72 shadow-2xl transition-transform duration-300'
-          : 'w-64 shrink-0',
-        isMobile && !sidebarOpen && '-translate-x-full',
-      )}
-    >
-      {/* Brand Header */}
-      <div className="flex h-16 items-center justify-between border-b border-zinc-100 px-5">
-        <BrandLogo to="/" theme="light" size="sm" />
-        {isMobile && (
-          <button
-            onClick={() => setSidebarOpen(false)}
-            className="text-zinc-400 hover:text-zinc-600 p-1 cursor-pointer"
-            aria-label="Close navigation"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        )}
-      </div>
+function relativeTime(from: number, now: number): string {
+  const seconds = Math.max(0, Math.round((now - from) / 1000))
+  if (seconds < 45) return 'just now'
+  const minutes = Math.round(seconds / 60)
+  if (minutes < 60) return `${minutes} min ago`
+  const hours = Math.round(minutes / 60)
+  if (hours < 24) return `${hours} h ago`
+  return new Date(from).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+}
 
-      {/* Main Navigation */}
-      <div className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
-        <div className="space-y-1">
-          <p className="px-3 text-[10px] font-bold uppercase tracking-wider text-zinc-600">
-            Main Menu
-          </p>
-          {primaryNavItems.map(({ to, label, icon: Icon }) => (
-            <NavLink
-              key={to}
-              to={to}
-              onClick={() => isMobile && setSidebarOpen(false)}
-              className={({ isActive }) =>
-                cn(
-                  'flex items-center gap-3 rounded-xl px-3 py-2.5 text-xs font-semibold transition-all duration-150',
-                  isActive
-                    ? 'bg-brand-50/80 text-brand-950 border-l-3 border-brand-500 shadow-2xs font-bold'
-                    : 'text-zinc-600 hover:bg-zinc-50 hover:text-zinc-950',
-                )
-              }
-            >
-              <Icon className="h-4 w-4 shrink-0 text-current" />
-              <span>{label}</span>
-            </NavLink>
-          ))}
-        </div>
+/** Re-renders on an interval so relative times stay honest. */
+function useNow(intervalMs: number): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), intervalMs)
+    return () => clearInterval(timer)
+  }, [intervalMs])
+  return now
+}
 
-        {/* Active Project Quick Links (if browsing a project) */}
-        {activeProject && (
-          <div className="space-y-1 pt-2 border-t border-zinc-100">
-            <div className="px-3 flex items-center justify-between">
-              <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-600">
-                Active Project
-              </p>
-              <span className="rounded-full bg-brand-50 px-1.5 py-0.5 text-[9px] font-semibold text-brand-700">
-                {activeProject.walls.length} walls
-              </span>
-            </div>
+/**
+ * Where the work is stored and whether the last save succeeded. Every state
+ * shown here is read from the project store; nothing is decorative.
+ */
+function SaveStatus({ compact = false }: { compact?: boolean }) {
+  const { saveError, lastSavedAt, cloudStatus } = useProjectContext()
+  const now = useNow(20_000)
 
-            <div className="px-3 py-1">
-              <p className="text-xs font-bold text-zinc-900 truncate">
-                {activeProject.name}
-              </p>
-              <p className="text-[10px] text-zinc-600 capitalize">
-                {activeProject.projectType} · {activeProject.settings.studSpacing}" O.C.
-              </p>
-            </div>
+  let icon = <HardDrive className="h-4 w-4 shrink-0" aria-hidden="true" />
+  let text = 'Saved on this device'
+  let tone = 'text-zinc-700'
 
-            <div className="space-y-0.5 pt-1">
-              {[
-                { to: `/projects/${activeProject.id}`, label: 'Overview', icon: LayoutDashboard, end: true },
-                { to: `/projects/${activeProject.id}/house-model`, label: '3D House Model', icon: Box },
-                { to: `/projects/${activeProject.id}/plan-takeoff`, label: 'Plan Takeoff', icon: DraftingCompass },
-                { to: `/projects/${activeProject.id}/walls`, label: 'Walls Schedule', icon: ClipboardList },
-                { to: `/projects/${activeProject.id}/openings`, label: 'Doors & Windows', icon: Package },
-                { to: `/projects/${activeProject.id}/materials`, label: 'Material Prices', icon: Settings },
-                { to: `/projects/${activeProject.id}/estimate`, label: 'Material Takeoff', icon: Calculator },
-                { to: `/projects/${activeProject.id}/cut-list`, label: 'Cut List', icon: Scissors },
-                { to: `/projects/${activeProject.id}/wizard`, label: 'Guided Wizard', icon: Sparkles },
-                { to: `/projects/${activeProject.id}/settings`, label: 'Framing Specs', icon: Layers },
-              ].map(({ to, label, icon: Icon, end }) => (
-                <NavLink
-                  key={to}
-                  to={to}
-                  end={end}
-                  onClick={() => isMobile && setSidebarOpen(false)}
-                  className={({ isActive }) =>
-                    cn(
-                      'flex items-center gap-2.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors',
-                      isActive
-                        ? 'bg-brand-50/90 text-brand-900 font-semibold'
-                        : 'text-zinc-500 hover:bg-zinc-50 hover:text-zinc-900',
-                    )
-                  }
-                >
-                  <Icon className="h-3.5 w-3.5 shrink-0" />
-                  <span>{label}</span>
-                </NavLink>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Bottom status & authentication trigger */}
-      <div className="border-t border-zinc-100 p-4 space-y-3 bg-stone-50/40">
-        <div className="flex items-center justify-between rounded-xl border border-zinc-200/80 bg-white p-2.5 hover:border-brand-400 hover:shadow-2xs transition-all">
-          <button
-            type="button"
-            onClick={() => openAuthModal('signin')}
-            className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
-            title={user ? 'Open Profile & Security Settings' : 'Sign In or Create Account'}
-          >
-            <div
-              className={`flex h-8 w-8 items-center justify-center rounded-lg shrink-0 ${
-                user
-                  ? 'bg-gradient-to-tr from-brand-500 to-amber-400 text-white font-bold text-xs shadow-xs'
-                  : 'bg-zinc-100 text-zinc-600'
-              }`}
-            >
-              {user ? (
-                (user.user_metadata?.full_name?.[0] || user.email?.[0] || 'U').toUpperCase()
-              ) : (
-                <Cloud className="h-4 w-4" />
-              )}
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="text-xs font-bold text-zinc-900 truncate">
-                {user ? user.user_metadata?.full_name || user.email : 'Sign In / Workspace'}
-              </p>
-              <p className="text-[10px] text-zinc-500 truncate">
-                {user
-                  ? isConfigured
-                    ? 'Supabase Connected'
-                    : 'Encrypted Vault Active'
-                  : 'Login or Create Account'}
-              </p>
-            </div>
-          </button>
-
-          {user ? (
-            <Tooltip content="Log out" position="top">
-              <button
-                type="button"
-                onClick={handleSignOut}
-                className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer shrink-0 ml-1"
-                aria-label="Log out"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-              </button>
-            </Tooltip>
-          ) : (
-            <span className="h-2 w-2 rounded-full shrink-0 bg-zinc-300 ml-1" />
-          )}
-        </div>
-
-        <div className="flex items-center justify-between text-xs text-zinc-500">
-          <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span className="text-[11px] font-medium text-zinc-600">Live Auto-Save</span>
-          </div>
-          <Tooltip content="All project data and custom line overrides are stored directly in your browser localStorage and synced to Supabase when logged in.">
-            <HelpCircle className="h-3.5 w-3.5 text-zinc-400 hover:text-zinc-600 cursor-pointer" />
-          </Tooltip>
-        </div>
-
-        <div className="rounded-xl border border-zinc-200/70 bg-white p-2.5 flex items-start gap-2">
-          <ShieldAlert className="h-3.5 w-3.5 text-amber-500 shrink-0 mt-0.5" />
-          <p className="text-[10px] text-zinc-500 leading-tight">
-            Estimation only. Not a structural engineering tool.
-          </p>
-        </div>
-      </div>
-    </aside>
-  )
+  if (saveError) {
+    icon = <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+    text = 'Not saved'
+    tone = 'text-rose-700'
+  } else if (cloudStatus === 'syncing') {
+    icon = <RefreshCw className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+    text = 'Syncing…'
+  } else if (cloudStatus === 'error') {
+    icon = <CloudOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+    text = 'Saved on this device; sync failed'
+    tone = 'text-amber-800'
+  } else if (cloudStatus === 'synced') {
+    icon = <Cloud className="h-4 w-4 shrink-0" aria-hidden="true" />
+    text = lastSavedAt ? `Synced ${relativeTime(lastSavedAt, now)}` : 'Synced to your account'
+  } else if (lastSavedAt) {
+    icon = <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+    text = `Saved on this device ${relativeTime(lastSavedAt, now)}`
+  }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[#FAF9F6]">
-      {/* Desktop Sidebar */}
-      {!isMobile && sidebarContent}
+    <p
+      role="status"
+      aria-live="polite"
+      title={saveError ?? undefined}
+      className={cn('flex items-center gap-2 text-sm font-medium', tone, compact && 'text-xs')}
+    >
+      {icon}
+      <span className={cn(compact && 'truncate')}>{text}</span>
+    </p>
+  )
+}
 
-      {/* Mobile Drawer Overlay */}
-      {isMobile && sidebarOpen && (
-        <>
-          <div
-            className="fixed inset-0 z-30 bg-black/50 backdrop-blur-xs transition-opacity"
-            onClick={() => setSidebarOpen(false)}
-            aria-hidden="true"
-          />
-          {sidebarContent}
-        </>
-      )}
+function SidebarNavLink({ item, onNavigate }: { item: NavItem; onNavigate: () => void }) {
+  const Icon = item.icon
+  return (
+    <NavLink
+      to={item.to}
+      end={item.end}
+      onClick={onNavigate}
+      className={({ isActive }) =>
+        cn(
+          'flex min-h-11 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
+          'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-600',
+          isActive
+            ? 'bg-brand-50 text-brand-900 font-semibold'
+            : 'text-zinc-700 hover:bg-zinc-100 hover:text-zinc-950',
+        )
+      }
+    >
+      <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+      <span className="truncate">{item.label}</span>
+    </NavLink>
+  )
+}
 
-      {/* Right Column: Top Bar + Content */}
-      <div className="flex flex-1 flex-col overflow-hidden min-w-0">
-        <header className="no-print flex h-16 shrink-0 items-center justify-between border-b border-zinc-200/80 bg-white/95 px-4 sm:px-6 shadow-2xs z-20">
-          <div className="flex items-center gap-3 min-w-0">
-            {isMobile && (
-              <button
-                onClick={() => setSidebarOpen(true)}
-                className="p-1 text-zinc-600 hover:text-zinc-900 transition-colors cursor-pointer"
-                aria-label="Open sidebar menu"
-              >
-                <Menu className="h-5 w-5" />
-              </button>
-            )}
+function SidebarContent({
+  onNavigate,
+  onClose,
+  onOpenWorkspace,
+}: {
+  onNavigate: () => void
+  onClose?: () => void
+  onOpenWorkspace: () => void
+}) {
+  const { pathname } = useLocation()
+  const { projects, isCloudConnected } = useProjectContext()
+  const { user, openAuthModal } = useAuth()
 
-            {/* Breadcrumb path */}
-            <div className="flex items-center gap-1.5 text-xs text-zinc-500 overflow-hidden">
-              <Link to="/dashboard" className="hover:text-zinc-900 transition-colors shrink-0">
-                <Home className="h-3.5 w-3.5" />
-              </Link>
-              <ChevronRight className="h-3 w-3 text-zinc-300 shrink-0" />
+  const match = pathname.match(/^\/projects\/([^/]+)/)
+  const project = match && match[1] !== 'new' ? projects.find((p) => p.id === match[1]) : undefined
 
-              {activeProject ? (
-                <>
-                  <Link to="/projects" className="hover:text-zinc-900 transition-colors shrink-0 hidden sm:inline">
-                    Projects
-                  </Link>
-                  <ChevronRight className="h-3 w-3 text-zinc-300 shrink-0 hidden sm:inline" />
-                  <Link
-                    to={`/projects/${activeProject.id}`}
-                    className="font-semibold text-zinc-900 truncate hover:text-brand-600 transition-colors max-w-[140px] sm:max-w-[200px]"
-                    title={activeProject.name}
-                  >
-                    {activeProject.name}
-                  </Link>
-                  {subSection && (
-                    <>
-                      <ChevronRight className="h-3 w-3 text-zinc-300 shrink-0" />
-                      <span className="text-zinc-500 capitalize">{subSection}</span>
-                    </>
-                  )}
-                </>
-              ) : (
-                <span className="font-semibold text-zinc-900 capitalize truncate">
-                  {pathParts.length > 0 ? pathParts.join(' / ') : 'Dashboard'}
-                </span>
-              )}
-            </div>
+  return (
+    <div className="flex h-full flex-col bg-white">
+      <div className="flex h-16 shrink-0 items-center justify-between border-b border-zinc-200 pl-5 pr-2">
+        <BrandLogo to="/" theme="light" size="sm" />
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close navigation"
+            className="flex h-11 w-11 items-center justify-center rounded-lg text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 cursor-pointer"
+          >
+            <X className="h-5 w-5" aria-hidden="true" />
+          </button>
+        )}
+      </div>
 
-            {/* Autosave status badge */}
-            <div className="hidden lg:flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700 border border-emerald-200/60 ml-2 shrink-0">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-              <span>Saved just now</span>
-            </div>
+      <nav aria-label="Main" className="flex-1 overflow-y-auto overscroll-contain px-3 py-4">
+        <ul className="space-y-0.5">
+          {WORKSPACE_NAV.map((item) => (
+            <li key={item.to}>
+              <SidebarNavLink item={item} onNavigate={onNavigate} />
+            </li>
+          ))}
+        </ul>
+
+        {project && (
+          <div className="mt-5 border-t border-zinc-200 pt-4">
+            <p className="px-3 text-xs font-semibold uppercase tracking-wide text-zinc-600">
+              Current project
+            </p>
+            <p className="mt-1 px-3 text-sm font-semibold text-zinc-900 break-words">
+              {project.name}
+            </p>
+            <ul className="mt-2 space-y-0.5">
+              {projectSectionNav(project.id).map((item) => (
+                <li key={item.to}>
+                  <SidebarNavLink item={item} onNavigate={onNavigate} />
+                </li>
+              ))}
+            </ul>
           </div>
+        )}
+      </nav>
 
-          {/* Quick Header Actions */}
-          <div className="flex items-center gap-2">
-            {activeProject && (
+      <div className="shrink-0 space-y-3 border-t border-zinc-200 bg-zinc-50/70 px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+        <SaveStatus />
+        {isCloudConnected && (
+          <button
+            type="button"
+            onClick={() => {
+              onNavigate()
+              openAuthModal('signin')
+            }}
+            className="flex min-h-11 w-full items-center gap-2 rounded-lg border border-zinc-300 bg-white px-3 text-left text-sm font-medium text-zinc-800 hover:bg-zinc-50 cursor-pointer"
+          >
+            {user ? (
               <>
-                <Tooltip content="Save current project" position="bottom">
-                  <button
-                    onClick={handleSave}
-                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 transition-colors cursor-pointer"
-                    aria-label="Save project"
-                  >
-                    <Save className="h-4 w-4" />
-                  </button>
-                </Tooltip>
-
-                <Tooltip content="Export PDF or CSV" position="bottom">
-                  <Link
-                    to={`/projects/${activeProject.id}/export`}
-                    className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 transition-colors cursor-pointer"
-                    aria-label="Export options"
-                  >
-                    <Download className="h-4 w-4" />
-                  </Link>
-                </Tooltip>
-
-                <Dropdown
-                  trigger={
-                    <button
-                      className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 hover:bg-zinc-50 hover:text-zinc-900 transition-colors cursor-pointer"
-                      aria-label="More project actions"
-                    >
-                      <MoreVertical className="h-4 w-4" />
-                    </button>
-                  }
-                  items={[
-                    {
-                      label: 'Step-by-Step Wizard',
-                      icon: <Sparkles className="h-3.5 w-3.5" />,
-                      onClick: () => navigate(`/projects/${activeProject.id}/wizard`),
-                    },
-                    {
-                      label: 'Print Estimate',
-                      icon: <Printer className="h-3.5 w-3.5" />,
-                      onClick: () => window.print(),
-                    },
-                    {
-                      label: 'Framing Settings',
-                      icon: <Settings className="h-3.5 w-3.5" />,
-                      onClick: () => navigate(`/projects/${activeProject.id}/settings`),
-                    },
-                  ]}
-                />
+                <Cloud className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">{user.email}</span>
+              </>
+            ) : (
+              <>
+                <LogIn className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Sign in to sync</span>
               </>
             )}
-
-            {user ? (
-              <Dropdown
-                trigger={
-                  <button
-                    className="flex items-center gap-2 h-8 pl-1.5 pr-2.5 rounded-lg border border-zinc-200 bg-white text-xs font-semibold text-zinc-800 hover:border-zinc-300 hover:bg-zinc-50 transition-colors cursor-pointer"
-                    aria-label="User profile menu"
-                  >
-                    <div className="flex h-5 w-5 items-center justify-center rounded-md bg-gradient-to-tr from-brand-500 to-amber-400 text-white font-bold text-[10px]">
-                      {(user.user_metadata?.full_name?.[0] || user.email?.[0] || 'U').toUpperCase()}
-                    </div>
-                    <span className="hidden md:inline max-w-[110px] truncate">
-                      {user.user_metadata?.full_name || user.email?.split('@')[0]}
-                    </span>
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                  </button>
-                }
-                items={[
-                  {
-                    label: 'Account & Security',
-                    icon: <ShieldCheck className="h-3.5 w-3.5 text-zinc-500" />,
-                    onClick: () => openAuthModal('signin'),
-                  },
-                  {
-                    label: 'Switch Account',
-                    icon: <Users className="h-3.5 w-3.5 text-zinc-500" />,
-                    onClick: async () => {
-                      await signOut()
-                      openAuthModal('signin')
-                    },
-                  },
-                  {
-                    label: 'Log Out',
-                    icon: <LogOut className="h-3.5 w-3.5 text-rose-500" />,
-                    onClick: handleSignOut,
-                  },
-                ]}
-              />
-            ) : (
-              <div className="flex items-center gap-1.5">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => openAuthModal('signin')}
-                  className="h-8 text-xs font-semibold px-2.5 cursor-pointer border-zinc-200"
-                >
-                  Sign In
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => openAuthModal('signup')}
-                  className="h-8 text-xs font-semibold px-2.5 cursor-pointer hidden sm:inline-flex"
-                >
-                  Register
-                </Button>
-              </div>
-            )}
-
-            <Link to="/projects/new">
-              <Button variant="gradient" size="sm" className="shadow-xs ml-1">
-                <Plus className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">New Project</span>
-              </Button>
-            </Link>
-          </div>
-        </header>
-
-        {/* Main Content Area */}
-        <main className="flex-1 overflow-y-auto animate-fade-in">
-          <Outlet />
-        </main>
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            onNavigate()
+            onOpenWorkspace()
+          }}
+          className="flex min-h-11 w-full items-center gap-2 rounded-lg border border-zinc-300 bg-white px-3 text-left text-sm font-medium text-zinc-800 hover:bg-zinc-50 cursor-pointer"
+        >
+          <Settings className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>Currency &amp; backup</span>
+        </button>
       </div>
     </div>
   )
 }
 
-export function ProjectLayout() {
-  const match = useLocation().pathname.match(/\/projects\/([^/]+)/)
-  const id = match?.[1] ?? ''
-
-  const projectTabs = [
-    { to: `/projects/${id}`, label: 'Overview', icon: LayoutDashboard, end: true },
-    { to: `/projects/${id}/plan-takeoff`, label: 'Plan Takeoff', icon: DraftingCompass },
-    { to: `/projects/${id}/walls`, label: 'Walls', icon: ClipboardList },
-    { to: `/projects/${id}/openings`, label: 'Openings', icon: Package },
-    { to: `/projects/${id}/materials`, label: 'Prices', icon: Settings },
-    { to: `/projects/${id}/estimate`, label: 'Takeoff & Estimate', icon: Calculator },
-    { to: `/projects/${id}/cut-list`, label: 'Cut List', icon: Scissors },
-    { to: `/projects/${id}/wizard`, label: 'Step-by-Step Wizard', icon: Sparkles },
-    { to: `/projects/${id}/export`, label: 'Export', icon: FolderKanban },
-    { to: `/projects/${id}/settings`, label: 'Settings', icon: Layers },
-  ]
+/** Workspace-level settings: display currency and backups. */
+function WorkspaceDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { projects, isCloudConnected } = useProjectContext()
+  const { user } = useAuth()
+  const backup = useBackup()
 
   return (
-    <div>
-      {/* Tab Navigation Sub-bar */}
-      <div className="no-print sticky top-0 z-20 border-b border-zinc-200/80 bg-white shadow-2xs">
-        <div className="mx-auto max-w-7xl overflow-x-auto scrollbar-none">
-          <nav className="flex px-4 sm:px-6 space-x-2" aria-label="Project tabs">
-            {projectTabs.map(({ to, label, icon: Icon, end }) => (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Currency & backup"
+      size="md"
+      footer={<Button onClick={onClose}>Done</Button>}
+    >
+      <div className="space-y-6">
+        <CurrencySelect />
+
+        <section aria-labelledby="backup-heading" className="space-y-3 border-t border-zinc-200 pt-5">
+          <h3 id="backup-heading" className="text-sm font-semibold text-zinc-900">
+            Backup
+          </h3>
+          <p className="text-sm leading-relaxed text-zinc-600">
+            {user
+              ? 'Your projects sync to your account and are also kept in this browser.'
+              : `Your ${projects.length} project${projects.length === 1 ? ' is' : 's are'} stored only in this browser on this device. Clearing browser data removes them, so keep a backup file somewhere safe.`}
+            {!user && isCloudConnected && ' Signing in also syncs them to your account.'}
+          </p>
+          <div className="flex flex-col gap-2.5 sm:flex-row">
+            <Button variant="secondary" onClick={backup.downloadBackup} disabled={projects.length === 0}>
+              <Download className="h-4 w-4" aria-hidden="true" />
+              Download backup
+            </Button>
+            <Button variant="secondary" onClick={backup.chooseFile}>
+              <Upload className="h-4 w-4" aria-hidden="true" />
+              Import backup
+            </Button>
+            <input {...backup.inputProps} />
+          </div>
+          <p className="text-xs leading-relaxed text-zinc-600">
+            Importing adds projects. It never replaces or deletes the ones already here.
+          </p>
+        </section>
+      </div>
+    </Modal>
+  )
+}
+
+/** Banners for storage problems the user must know about. */
+function StorageNotices() {
+  const { storageError, saveError, getUnreadableData, dismissStorageError } = useProjectContext()
+  const backup = useBackup()
+  if (!storageError && !saveError) return null
+
+  return (
+    <div className="no-print space-y-2 px-4 pt-4 sm:px-6">
+      {saveError && (
+        <div
+          role="alert"
+          className="mx-auto flex max-w-7xl flex-col gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-rose-950 sm:flex-row sm:items-center"
+        >
+          <AlertTriangle className="h-5 w-5 shrink-0 text-rose-700" aria-hidden="true" />
+          <div className="min-w-0 flex-1 text-sm">
+            <p className="font-semibold">Your latest changes were not saved</p>
+            <p className="mt-0.5">{saveError}</p>
+          </div>
+          <Button variant="secondary" size="sm" onClick={backup.downloadBackup}>
+            <Download className="h-4 w-4" aria-hidden="true" />
+            Download backup
+          </Button>
+        </div>
+      )}
+      {storageError && (
+        <div
+          role="alert"
+          className="mx-auto flex max-w-7xl flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-950 sm:flex-row sm:items-center"
+        >
+          <AlertTriangle className="h-5 w-5 shrink-0 text-amber-700" aria-hidden="true" />
+          <div className="min-w-0 flex-1 text-sm">
+            <p className="font-semibold">Saved projects on this device could not be read</p>
+            <p className="mt-0.5">
+              The damaged data was set aside and the app started clean. You can download it to
+              try to recover it, or import a backup file.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                const raw = getUnreadableData()
+                if (raw !== null) {
+                  downloadTextFile('framecalcpro-unreadable-data.txt', raw, 'text/plain')
+                }
+              }}
+            >
+              <Download className="h-4 w-4" aria-hidden="true" />
+              Download data
+            </Button>
+            <Button variant="secondary" size="sm" onClick={backup.chooseFile}>
+              <Upload className="h-4 w-4" aria-hidden="true" />
+              Import backup
+            </Button>
+            <Button variant="ghost" size="sm" onClick={dismissStorageError}>
+              Discard it
+            </Button>
+            <input {...backup.inputProps} />
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Breadcrumbs({ crumbs }: { crumbs: Crumb[] }) {
+  const current = crumbs[crumbs.length - 1]
+  const parent = crumbs.length > 1 ? crumbs[crumbs.length - 2] : undefined
+
+  return (
+    <nav aria-label="Breadcrumb" className="min-w-0 flex-1">
+      {/* Phones: back link to the parent plus the current page. */}
+      <div className="flex min-w-0 items-center gap-1 md:hidden">
+        {parent?.to && (
+          <Link
+            to={parent.to}
+            aria-label={`Back to ${parent.label}`}
+            className="-ml-2 flex h-11 w-9 shrink-0 items-center justify-center rounded-lg text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+          >
+            <ChevronLeft className="h-5 w-5" aria-hidden="true" />
+          </Link>
+        )}
+        <span aria-current="page" className="truncate text-base font-semibold text-zinc-900">
+          {current.label}
+        </span>
+      </div>
+
+      <ol className="hidden min-w-0 items-center gap-1.5 text-sm md:flex">
+        {crumbs.map((crumb, index) => {
+          const isLast = index === crumbs.length - 1
+          return (
+            <li key={`${crumb.label}-${index}`} className={cn('flex items-center gap-1.5', isLast ? 'min-w-0' : 'min-w-0 shrink')}>
+              {index > 0 && (
+                <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400" aria-hidden="true" />
+              )}
+              {crumb.to && !isLast ? (
+                <Link
+                  to={crumb.to}
+                  className="max-w-[16rem] truncate rounded font-medium text-zinc-600 hover:text-zinc-900 hover:underline underline-offset-4"
+                >
+                  {crumb.label}
+                </Link>
+              ) : (
+                <span
+                  aria-current={isLast ? 'page' : undefined}
+                  className="truncate font-semibold text-zinc-900"
+                >
+                  {crumb.label}
+                </span>
+              )}
+            </li>
+          )
+        })}
+      </ol>
+    </nav>
+  )
+}
+
+export function AppLayout() {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const isDesktop = useIsDesktop()
+  const currency = useCurrency()
+  const crumbs = useBreadcrumbs()
+  const backup = useBackup()
+  const { projects, isCloudConnected, cloudStatus, syncWithCloud } = useProjectContext()
+  const { user, openAuthModal, signOut } = useAuth()
+
+  // The drawer is open only for the path it was opened on, so any navigation closes it.
+  const [drawerPath, setDrawerPath] = useState<string | null>(null)
+  const drawerOpen = !isDesktop && drawerPath === location.pathname
+  const closeDrawer = () => setDrawerPath(null)
+  const drawerRef = useRef<HTMLDivElement>(null)
+  useDialog(drawerOpen, drawerRef, closeDrawer)
+
+  const [workspaceOpen, setWorkspaceOpen] = useState(false)
+  const mainRef = useRef<HTMLElement>(null)
+
+  const pageTitle = crumbs.map((c) => c.label).reverse().join(' · ')
+  useEffect(() => {
+    document.title = `${pageTitle} · FrameCalcPro`
+  }, [pageTitle])
+
+  // A new page starts at the top.
+  useEffect(() => {
+    mainRef.current?.scrollTo({ top: 0 })
+  }, [location.pathname])
+
+  const onNewProjectPage = location.pathname === '/projects/new'
+
+  const menuItems: DropdownItem[] = [
+    ...(onNewProjectPage
+      ? []
+      : [
+          {
+            label: 'New project',
+            icon: <Plus className="h-4 w-4" />,
+            onClick: () => navigate('/projects/new'),
+          },
+        ]),
+    {
+      label: 'Currency & backup',
+      icon: <Settings className="h-4 w-4" />,
+      onClick: () => setWorkspaceOpen(true),
+    },
+    {
+      label: 'Download backup',
+      icon: <Download className="h-4 w-4" />,
+      onClick: backup.downloadBackup,
+      disabled: projects.length === 0,
+    },
+    {
+      label: 'Import backup',
+      icon: <Upload className="h-4 w-4" />,
+      onClick: backup.chooseFile,
+    },
+  ]
+  if (isCloudConnected) {
+    if (user) {
+      if (cloudStatus === 'error') {
+        menuItems.push({
+          label: 'Retry sync',
+          icon: <RefreshCw className="h-4 w-4" />,
+          onClick: () => void syncWithCloud(),
+        })
+      }
+      menuItems.push({
+        label: 'Sign out',
+        icon: <LogOut className="h-4 w-4" />,
+        onClick: () => void signOut(),
+      })
+    } else {
+      menuItems.push({
+        label: 'Sign in to sync',
+        icon: <LogIn className="h-4 w-4" />,
+        onClick: () => openAuthModal('signin'),
+      })
+    }
+  }
+
+  return (
+    <div
+      className="app-shell flex h-dvh overflow-hidden bg-[#FAF9F6] text-zinc-900"
+      style={{ colorScheme: 'light' }}
+    >
+      <a href="#main-content" className="skip-link no-print">
+        Skip to content
+      </a>
+
+      {/* Desktop sidebar */}
+      <aside className="no-print hidden w-64 shrink-0 border-r border-zinc-200 lg:block">
+        <SidebarContent onNavigate={() => {}} onOpenWorkspace={() => setWorkspaceOpen(true)} />
+      </aside>
+
+      {/* Off-canvas drawer below lg */}
+      {drawerOpen && (
+        <div className="no-print fixed inset-0 z-50 lg:hidden">
+          <div
+            className="absolute inset-0 bg-black/50"
+            onClick={closeDrawer}
+            aria-hidden="true"
+          />
+          <div
+            ref={drawerRef}
+            id="app-navigation-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Navigation"
+            tabIndex={-1}
+            className="absolute inset-y-0 left-0 w-80 max-w-[85vw] shadow-2xl outline-none pl-safe"
+          >
+            <SidebarContent
+              onNavigate={closeDrawer}
+              onClose={closeDrawer}
+              onOpenWorkspace={() => setWorkspaceOpen(true)}
+            />
+          </div>
+        </div>
+      )}
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="no-print z-30 flex shrink-0 items-center gap-2 border-b border-zinc-200 bg-white pt-safe">
+          <div className="flex h-14 min-w-0 flex-1 items-center gap-2 pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] sm:h-16 sm:gap-3 sm:px-6 lg:pl-6">
+            <button
+              type="button"
+              onClick={() => setDrawerPath(location.pathname)}
+              aria-label="Open navigation"
+              aria-expanded={drawerOpen}
+              aria-controls="app-navigation-drawer"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 hover:text-zinc-950 cursor-pointer lg:hidden"
+            >
+              <Menu className="h-5 w-5" aria-hidden="true" />
+            </button>
+
+            <Breadcrumbs crumbs={crumbs} />
+
+            <div className="hidden xl:block">
+              <SaveStatus />
+            </div>
+
+            {!onNewProjectPage && (
+              <Link
+                to="/projects/new"
+                className="hidden h-10 shrink-0 items-center gap-2 rounded-lg bg-zinc-900 px-4 text-sm font-semibold text-white hover:bg-zinc-800 sm:inline-flex"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                New project
+              </Link>
+            )}
+
+            <Dropdown
+              align="right"
+              trigger={
+                <button
+                  type="button"
+                  aria-label="More actions"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 hover:text-zinc-950 cursor-pointer"
+                >
+                  <MoreVertical className="h-5 w-5" aria-hidden="true" />
+                </button>
+              }
+              items={menuItems}
+            />
+            <input {...backup.inputProps} />
+          </div>
+        </header>
+
+        <main
+          id="main-content"
+          ref={mainRef}
+          tabIndex={-1}
+          className="app-main flex-1 overflow-y-auto overflow-x-hidden outline-none pb-safe"
+        >
+          <StorageNotices />
+          {/* Re-mount on currency change so every amount on the page re-formats. */}
+          <div key={currency} className="px-safe">
+            <Outlet />
+          </div>
+        </main>
+      </div>
+
+      <WorkspaceDialog open={workspaceOpen} onClose={() => setWorkspaceOpen(false)} />
+    </div>
+  )
+}
+
+/** Horizontal tab strip that scrolls, shows a fade where more tabs are hidden, and keeps the active tab in view. */
+function ProjectTabs({ id }: { id: string }) {
+  const { pathname } = useLocation()
+  const scrollerRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const scroller = scrollerRef.current
+    if (!scroller) return
+
+    const updateFades = () => {
+      const { scrollLeft, scrollWidth, clientWidth } = scroller
+      scroller.dataset.fadeStart = String(scrollLeft > 4)
+      scroller.dataset.fadeEnd = String(scrollLeft + clientWidth < scrollWidth - 4)
+    }
+
+    const active = scroller.querySelector<HTMLElement>('[aria-current="page"]')
+    if (active) {
+      // Centre the active tab without moving the page itself.
+      const target = active.offsetLeft - (scroller.clientWidth - active.offsetWidth) / 2
+      scroller.scrollTo({ left: Math.max(0, target) })
+    }
+    updateFades()
+
+    scroller.addEventListener('scroll', updateFades, { passive: true })
+    const observer = new ResizeObserver(updateFades)
+    observer.observe(scroller)
+    return () => {
+      scroller.removeEventListener('scroll', updateFades)
+      observer.disconnect()
+    }
+  }, [pathname])
+
+  return (
+    <div className="no-print sticky top-0 z-20 border-b border-zinc-200 bg-white">
+      <div className="mx-auto max-w-7xl">
+        <div ref={scrollerRef} className="scroll-fade-x overflow-x-auto scrollbar-none">
+          <nav aria-label="Project sections" className="flex w-max gap-1 px-2 sm:px-4">
+            {projectSectionNav(id).map(({ to, label, icon: Icon, end }) => (
               <NavLink
                 key={to}
                 to={to}
                 end={end}
                 className={({ isActive }) =>
                   cn(
-                    'flex shrink-0 items-center gap-2 border-b-2 py-3 px-3 text-xs font-medium transition-all duration-150 cursor-pointer',
+                    'flex min-h-12 shrink-0 items-center gap-2 border-b-2 px-3 text-sm font-medium whitespace-nowrap transition-colors',
+                    'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-600',
                     isActive
-                      ? 'border-brand-500 text-brand-700 font-bold'
-                      : 'border-transparent text-zinc-500 hover:text-zinc-900 hover:border-zinc-300',
+                      ? 'border-brand-600 text-brand-800 font-semibold'
+                      : 'border-transparent text-zinc-600 hover:border-zinc-300 hover:text-zinc-900',
                   )
                 }
               >
-                <Icon className="h-3.5 w-3.5 text-current" />
-                <span>{label}</span>
+                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {label}
               </NavLink>
             ))}
           </nav>
         </div>
       </div>
+    </div>
+  )
+}
 
-      {/* Routed Project Content */}
-      <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
-        <Outlet />
+export function ProjectLayout() {
+  const { id = '' } = useParams<{ id: string }>()
+  const { projects, activeProject, loadProject } = useProjectContext()
+  const exists = projects.some((p) => p.id === id)
+
+  // Make the project in the URL the active one (deep links, back/forward).
+  useEffect(() => {
+    if (exists && activeProject?.id !== id) loadProject(id)
+  }, [exists, id, activeProject?.id, loadProject])
+
+  if (!exists) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-12 sm:px-6">
+        <h1 className="sr-only">Project not found</h1>
+        <EmptyState
+          icon={<FolderKanban className="h-6 w-6" aria-hidden="true" />}
+          title="This project could not be found"
+          description="It may have been deleted, or the link points to a project saved in a different browser or on another device. Projects are stored on the device where they were created."
+          action={
+            <>
+              <Link
+                to="/projects"
+                className="inline-flex h-11 items-center rounded-lg bg-zinc-900 px-5 text-sm font-semibold text-white hover:bg-zinc-800"
+              >
+                Go to projects
+              </Link>
+              <Link
+                to="/dashboard"
+                className="inline-flex h-11 items-center rounded-lg border border-zinc-300 bg-white px-5 text-sm font-semibold text-zinc-800 hover:bg-zinc-50"
+              >
+                Dashboard
+              </Link>
+            </>
+          }
+        />
+      </div>
+    )
+  }
+
+  return (
+    <div>
+      <ProjectTabs id={id} />
+      <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8">
+        {activeProject?.id === id ? (
+          <Outlet />
+        ) : (
+          <div className="flex items-center justify-center gap-3 py-20 text-zinc-600" role="status">
+            <span className="spinner" aria-hidden="true" />
+            <span className="text-sm">Opening project…</span>
+          </div>
+        )}
       </div>
     </div>
   )

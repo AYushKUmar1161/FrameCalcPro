@@ -51,7 +51,8 @@ function ToolbarButton({
         aria-disabled={unavailable || undefined}
         onClick={onClick}
         className={cn(
-          'flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border text-zinc-700 transition-colors duration-150',
+          'flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border text-zinc-700 transition-colors duration-150 lg:h-9 lg:w-9',
+          'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-brand-600',
           pressed
             ? 'border-brand-300 bg-brand-50 text-brand-700 shadow-2xs'
             : 'border-transparent hover:bg-zinc-100 hover:text-zinc-900',
@@ -103,7 +104,7 @@ export function TakeoffToolbar({
     <div
       role="toolbar"
       aria-label="Plan takeoff tools"
-      className="flex flex-wrap items-center gap-1 rounded-xl border border-zinc-200/80 bg-white px-2 py-1.5 shadow-2xs"
+      className="flex items-center gap-1 overflow-x-auto rounded-xl border border-zinc-200/80 bg-white px-2 py-1.5 shadow-2xs scrollbar-thin lg:flex-wrap lg:overflow-visible"
     >
       {TOOLS.map((definition) => {
         const unavailable = definition.needsScale && !hasScale
@@ -169,8 +170,8 @@ export function TakeoffToolbar({
 
       <Divider />
 
-      <label className="flex items-center gap-2 px-1 text-xs font-medium text-zinc-600">
-        <span>Plan opacity</span>
+      <label className="flex shrink-0 items-center gap-2 px-1 text-sm font-medium text-zinc-700">
+        <span className="whitespace-nowrap">Plan opacity</span>
         <input
           type="range"
           min={0}
@@ -179,9 +180,9 @@ export function TakeoffToolbar({
           value={Math.round(planOpacity * 100)}
           onChange={(event) => onPlanOpacityChange(Number(event.target.value) / 100)}
           aria-valuetext={`${Math.round(planOpacity * 100)} percent`}
-          className="h-1.5 w-24 cursor-pointer accent-brand-500"
+          className="h-11 w-24 cursor-pointer accent-brand-600 lg:h-6"
         />
-        <span className="w-9 tabular-nums text-zinc-500">{Math.round(planOpacity * 100)}%</span>
+        <span className="w-10 tabular-nums text-zinc-600">{Math.round(planOpacity * 100)}%</span>
       </label>
     </div>
   )

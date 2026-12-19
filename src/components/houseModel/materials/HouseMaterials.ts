@@ -103,19 +103,32 @@ function pbrMaterial(
   })
 }
 
-/**
- * Builds every material used by the house and its site. All textures are generated
- * procedurally at start-up: albedo (sRGB), normal map (Sobel of a height field) and a
- * packed AO / roughness / metalness map (linear).
- */
-export function createHouseMaterials(options: HouseMaterialOptions = {}): HouseMaterialSet {
+/** Every baked texture set the materials are built from. */
+export interface HouseTextureSet {
+  logTex: PBRTextures
+  timberTex: PBRTextures
+  endTex: PBRTextures
+  plankTex: PBRTextures
+  shingleTex: PBRTextures
+  stoneTex: PBRTextures
+  gravelTex: PBRTextures
+  grassTex: PBRTextures
+  barkTex: PBRTextures
+  foliageTex: PBRTextures
+  metalTex: PBRTextures
+  interiorTex: THREE.DataTexture
+}
+
+type TextureJobs = { [K in keyof HouseTextureSet]: () => HouseTextureSet[K] }
+
+function houseTextureJobs(options: HouseMaterialOptions): TextureJobs {
   const size = options.textureSize ?? 512
   const small = Math.max(32, size >> 1)
   const anisotropy = options.anisotropy ?? 8
   const T = TEXTURE_TILE
-
-  // --- Texture bakes --------------------------------------------------------
-  const logTex = bakePBR(
+  return {
+    logTex: () =>
+      bakePBR(
     size,
     woodSurface({
       seed: 11,
@@ -128,8 +141,9 @@ export function createHouseMaterials(options: HouseMaterialOptions = {}): HouseM
       aspect: T.woodU / T.woodV,
     }),
     { depthU: 0.012 / T.woodU, depthV: 0.012 / T.woodV, cavity: 2.5, anisotropy },
-  )
-  const timberTex = bakePBR(
+  ),
+    timberTex: () =>
+      bakePBR(
     size,
     woodSurface({
       seed: 47,
@@ -142,27 +156,103 @@ export function createHouseMaterials(options: HouseMaterialOptions = {}): HouseM
       aspect: T.woodU / T.woodV,
     }),
     { depthU: 0.006 / T.woodU, depthV: 0.006 / T.woodV, cavity: 2, anisotropy },
-  )
-  const endTex = bakePBR(small, endGrainSurface(5), { depthU: 0.02, depthV: 0.02, cavity: 2, anisotropy })
-  const plankTex = bakePBR(size, plankSurface(21, 7), {
+  ),
+    endTex: () =>
+      bakePBR(small, endGrainSurface(5), { depthU: 0.02, depthV: 0.02, cavity: 2, anisotropy }),
+    plankTex: () =>
+      bakePBR(size, plankSurface(21, 7), {
     depthU: 0.012 / T.plankU,
     depthV: 0.012 / T.plankV,
     cavity: 2,
     anisotropy,
-  })
-  const shingleTex = bakePBR(size, shingleSurface(31, 6, 9), {
+  }),
+    shingleTex: () =>
+      bakePBR(size, shingleSurface(31, 6, 9), {
     depthU: 0.03 / T.shingleU,
     depthV: 0.03 / T.shingleV,
     cavity: 1.5,
     anisotropy,
-  })
-  const stoneTex = bakePBR(size, stoneSurface(3), { depthU: 0.02, depthV: 0.02, cavity: 2, anisotropy })
-  const gravelTex = bakePBR(size, gravelSurface(9, 24), { depthU: 0.022, depthV: 0.022, cavity: 2, anisotropy })
-  const grassTex = bakePBR(size, grassSurface(15), { depthU: 0.012, depthV: 0.012, anisotropy })
-  const barkTex = bakePBR(small, barkSurface(8), { depthU: 0.05, depthV: 0.05, cavity: 1.5, anisotropy })
-  const foliageTex = bakePBR(small, foliageSurface(2), { depthU: 0.05, depthV: 0.05, anisotropy })
-  const metalTex = bakePBR(small, metalSurface(6), { depthU: 0.004, depthV: 0.004, anisotropy })
-  const interiorTex = bakeColor(small, interiorSurface(4))
+  }),
+    stoneTex: () =>
+      bakePBR(size, stoneSurface(3), { depthU: 0.02, depthV: 0.02, cavity: 2, anisotropy }),
+    gravelTex: () =>
+      bakePBR(size, gravelSurface(9, 24), { depthU: 0.022, depthV: 0.022, cavity: 2, anisotropy }),
+    grassTex: () =>
+      bakePBR(size, grassSurface(15), { depthU: 0.012, depthV: 0.012, anisotropy }),
+    barkTex: () =>
+      bakePBR(small, barkSurface(8), { depthU: 0.05, depthV: 0.05, cavity: 1.5, anisotropy }),
+    foliageTex: () =>
+      bakePBR(small, foliageSurface(2), { depthU: 0.05, depthV: 0.05, anisotropy }),
+    metalTex: () =>
+      bakePBR(small, metalSurface(6), { depthU: 0.004, depthV: 0.004, anisotropy }),
+    interiorTex: () =>
+      bakeColor(small, interiorSurface(4)),
+  }
+}
+
+/** Bakes all procedural textures in one go (blocks for the duration). */
+export function bakeHouseTextures(options: HouseMaterialOptions = {}): HouseTextureSet {
+  const jobs = houseTextureJobs(options)
+  const result: Partial<Record<keyof HouseTextureSet, PBRTextures | THREE.DataTexture>> = {}
+  for (const key of Object.keys(jobs) as (keyof HouseTextureSet)[]) result[key] = jobs[key]()
+  return result as HouseTextureSet
+}
+
+/**
+ * Bakes the textures one at a time, awaiting `pause` between them so the page stays
+ * responsive. Resolves to null (after disposing what was baked) if `isCancelled` turns true.
+ */
+export async function bakeHouseTexturesAsync(
+  options: HouseMaterialOptions,
+  pause: () => Promise<void>,
+  isCancelled?: () => boolean,
+  /** Called after each texture with the number baked so far and the total. */
+  onProgress?: (done: number, total: number) => void,
+): Promise<HouseTextureSet | null> {
+  const jobs = houseTextureJobs(options)
+  const result: Partial<Record<keyof HouseTextureSet, PBRTextures | THREE.DataTexture>> = {}
+  const keys = Object.keys(jobs) as (keyof HouseTextureSet)[]
+  let done = 0
+  for (const key of keys) {
+    result[key] = jobs[key]()
+    done++
+    onProgress?.(done, keys.length)
+    await pause()
+    if (isCancelled?.()) {
+      for (const baked of Object.values(result)) {
+        if (baked instanceof THREE.Texture) baked.dispose()
+        else {
+          baked.map.dispose()
+          baked.normalMap.dispose()
+          baked.ormMap.dispose()
+        }
+      }
+      return null
+    }
+  }
+  return result as HouseTextureSet
+}
+
+/**
+ * Builds every material used by the house and its site. All textures are generated
+ * procedurally at start-up: albedo (sRGB), normal map (Sobel of a height field) and a
+ * packed AO / roughness / metalness map (linear). Pass pre-baked `textures` to skip the bake.
+ */
+export function createHouseMaterials(options: HouseMaterialOptions = {}, prebaked?: HouseTextureSet): HouseMaterialSet {
+  const {
+    logTex,
+    timberTex,
+    endTex,
+    plankTex,
+    shingleTex,
+    stoneTex,
+    gravelTex,
+    grassTex,
+    barkTex,
+    foliageTex,
+    metalTex,
+    interiorTex,
+  } = prebaked ?? bakeHouseTextures(options)
 
   // --- Timber ---------------------------------------------------------------
   // Per-log tone variation comes from vertex colours, so the base colour stays white.

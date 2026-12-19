@@ -5,7 +5,7 @@ export const Table = React.forwardRef<
   HTMLTableElement,
   React.HTMLAttributes<HTMLTableElement>
 >(({ className, ...props }, ref) => (
-  <div className="relative w-full overflow-auto rounded-xl border border-zinc-200/80 bg-white">
+  <div className="relative w-full overflow-x-auto rounded-xl border border-zinc-200 bg-white">
     <table
       ref={ref}
       className={cn('w-full caption-bottom text-sm text-left', className)}
@@ -99,7 +99,7 @@ export const TableCaption = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <caption
     ref={ref}
-    className={cn('mt-4 text-xs text-zinc-500', className)}
+    className={cn('mt-4 text-sm text-zinc-600', className)}
     {...props}
   />
 ))

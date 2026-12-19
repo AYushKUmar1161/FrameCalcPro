@@ -31,11 +31,17 @@ function isHeaderSize(value: unknown): value is HeaderSize {
 
 function parseScale(value: unknown): PlanScale | null {
   if (!isObject(value) || !positive(value.pixelsPerInch)) return null
-  return {
+  const scale: PlanScale = {
     pixelsPerInch: value.pixelsPerInch,
     source: value.source === 'preset' ? 'preset' : 'calibration',
     label: typeof value.label === 'string' ? value.label : '',
   }
+  if (positive(value.referencePixels)) scale.referencePixels = value.referencePixels
+  const check = value.check
+  if (isObject(check) && positive(check.expectedIn) && positive(check.measuredIn)) {
+    scale.check = { expectedIn: check.expectedIn, measuredIn: check.measuredIn }
+  }
+  return scale
 }
 
 function parseDoc(value: unknown): TakeoffDoc | null {
@@ -64,13 +70,15 @@ function parseDoc(value: unknown): TakeoffDoc | null {
       nodeIds.has(raw.b) &&
       positive(raw.heightIn)
     ) {
-      walls.push({
+      const wall: TakeoffWall = {
         id: raw.id,
         name: raw.name,
         a: raw.a,
         b: raw.b,
         heightIn: raw.heightIn,
-      })
+      }
+      if (positive(raw.lengthOverrideIn)) wall.lengthOverrideIn = raw.lengthOverrideIn
+      walls.push(wall)
     }
   }
   const wallIds = new Set(walls.map((w) => w.id))

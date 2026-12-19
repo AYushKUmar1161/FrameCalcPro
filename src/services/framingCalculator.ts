@@ -39,13 +39,23 @@ import {
   roundTo,
   safeNumber,
 } from '../utils/calculations'
-import { areaToSqFeet, lengthToInches, smallLengthToInches } from '../utils/units'
+import {
+  areaToSqFeet,
+  formatBoardLength,
+  formatSmallLength,
+  lengthToFeet,
+  lengthToInches,
+  smallLengthToInches,
+  sqFeetToDisplayArea,
+} from '../utils/units'
 
 function getStudSpacingInches(settings: FramingSettings): number {
-  if (settings.studSpacing === 'custom') {
-    return safeNumber(settings.customStudSpacing, 16)
-  }
-  return Number(settings.studSpacing)
+  const spacing =
+    settings.studSpacing === 'custom'
+      ? safeNumber(settings.customStudSpacing, 16)
+      : Number(settings.studSpacing)
+  // A zero or negative spacing would silently produce an estimate with no studs.
+  return spacing > 0 ? spacing : 16
 }
 
 function getWallThicknessLabel(settings: FramingSettings): string {
@@ -81,7 +91,9 @@ function calculateBaseStudsForWall(
 ): number {
   if (wallLengthIn <= 0 || studSpacingIn <= 0) return 0
   const spaces = wallLengthIn / studSpacingIn
-  return Math.ceil(spaces) + 1
+  // Tolerance so a length converted from metres (e.g. 480.0000001") does not
+  // round up to an extra stud.
+  return (Math.ceil(spaces - 1e-6) || 0) + 1
 }
 
 function calculateCrippleStuds(
@@ -242,6 +254,8 @@ function calculateHeaders(
       quantity: data.quantity,
       linearFeet: roundTo(data.linearFeet, 2),
       linearFeetWithWaste: roundTo(linearFeetWithWaste, 2),
+      boardsRequired: boardPurchaseQty(data.linearFeet, DEFAULT_STUD_LENGTH_FT),
+      boardsWithWaste: boardPurchaseQty(linearFeetWithWaste, DEFAULT_STUD_LENGTH_FT),
       unitCost: data.unitCost,
       totalCost: roundTo(
         boardPurchaseQty(linearFeetWithWaste, DEFAULT_STUD_LENGTH_FT) *
@@ -296,8 +310,10 @@ function buildMaterialLines(
   blocking: BlockingBreakdown,
   fasteners: FastenerBreakdown,
   wastePercent: number,
+  totalWallLengthFt: number,
 ): MaterialLine[] {
   const { settings, materialPrices: prices, lineOverrides = {} } = project
+  const topMultiplier = settings.topPlate === 'double' ? 2 : 1
   const studKey = getStudMaterialKey(settings)
   const plateKey = getPlateMaterialKey(settings)
   const studUnitCost = prices[studKey]
@@ -325,7 +341,7 @@ function buildMaterialLines(
         plateBreakdown.bottomBoardsRequired,
         wastePercent,
       ),
-      linearFeet: plateBreakdown.bottomPlateLinearFeet,
+      linearFeet: roundTo(totalWallLengthFt, 2),
       unitCost: plateUnitCost,
       totalCost: roundTo(
         applyWaste(plateBreakdown.bottomBoardsRequired, wastePercent) *
@@ -343,7 +359,7 @@ function buildMaterialLines(
         plateBreakdown.topBoardsRequired,
         wastePercent,
       ),
-      linearFeet: plateBreakdown.topPlateLinearFeet,
+      linearFeet: roundTo(totalWallLengthFt * topMultiplier, 2),
       unitCost: plateUnitCost,
       totalCost: roundTo(
         applyWaste(plateBreakdown.topBoardsRequired, wastePercent) *
@@ -373,12 +389,12 @@ function buildMaterialLines(
   lines.push({
     id: 'line-fasteners',
     category: 'Fasteners',
-    material: 'Nails/Screws',
-    size: 'Estimate',
-    quantity: 1,
-    quantityWithWaste: 1,
+    material: 'Nails / Screws',
+    size: 'per lb',
+    quantity: fasteners.estimatedPounds,
+    quantityWithWaste: fasteners.estimatedPoundsWithWaste,
     linearFeet: 0,
-    unitCost: roundTo(fasteners.estimatedPoundsWithWaste * prices.fasteners, 2),
+    unitCost: prices.fasteners,
     totalCost: roundTo(
       fasteners.estimatedPoundsWithWaste * prices.fasteners,
       2,
@@ -389,10 +405,11 @@ function buildMaterialLines(
     lines.push({
       id: `line-header-${header.size.toLowerCase()}`,
       category: 'Headers',
-      material: `${header.size} Header`,
-      size: header.size,
-      quantity: header.quantity,
-      quantityWithWaste: applyWaste(header.quantity, wastePercent),
+      // Header stock is bought as 8 ft boards; the opening count is in the name.
+      material: `Header Lumber (${header.quantity} opening${header.quantity === 1 ? '' : 's'})`,
+      size: `${header.size} × ${DEFAULT_STUD_LENGTH_FT} ft`,
+      quantity: header.boardsRequired,
+      quantityWithWaste: header.boardsWithWaste,
       linearFeet: header.linearFeet,
       unitCost: header.unitCost,
       totalCost: header.totalCost,
@@ -451,7 +468,9 @@ function buildMaterialLines(
 function buildAssumptions(
   settings: FramingSettings,
   studSpacingIn: number,
+  system: Project['measurementSystem'],
 ): CalculationAssumptions {
+  const metric = system === 'metric'
   const cornerLabel =
     settings.cornerType === '2-stud'
       ? '2-stud corner (energy-efficient)'
@@ -467,38 +486,63 @@ function buildAssumptions(
       : 'Mid-height horizontal fire blocking run'
 
   return {
-    studSpacing: `${studSpacingIn}" on center (12", 16", or 24" O.C.)`,
+    studSpacing: metric
+      ? `${formatSmallLength(studSpacingIn, system)} (${studSpacingIn}") on center`
+      : `${studSpacingIn}" on center`,
     wallThickness: getWallThicknessLabel(settings),
     topPlate: settings.topPlate === 'double' ? 'Double top plate' : 'Single top plate',
     wastePercent: `${settings.wastePercent}%`,
-    standardStudLength: `${DEFAULT_STUD_LENGTH_FT} ft`,
-    standardBoardLength: `${settings.boardLength} ft`,
-    sheathingSheetSize: '4 ft × 8 ft (32 sq ft per sheet)',
+    standardStudLength: metric
+      ? `${formatBoardLength(DEFAULT_STUD_LENGTH_FT, system)} (${DEFAULT_STUD_LENGTH_FT} ft) — one stud per position; price taller studs accordingly`
+      : `${DEFAULT_STUD_LENGTH_FT} ft — one stud per position; price taller studs accordingly`,
+    standardBoardLength: metric
+      ? `${formatBoardLength(settings.boardLength, system)} (${settings.boardLength} ft)`
+      : `${settings.boardLength} ft`,
+    sheathingSheetSize: metric
+      ? '1220 mm × 2440 mm (4 ft × 8 ft, 2.97 sq m per sheet)'
+      : '4 ft × 8 ft (32 sq ft per sheet)',
     headerConstruction:
       '2 lumber pieces + plywood spacer per header (standard header assembly)',
     cornerFraming: cornerLabel,
     blocking: blockingLabel,
-    fastenerEstimation: `${FASTENER_STUD_LBS} lb per stud + ${FASTENER_PLATE_LBS_PER_FT} lb per plate LF`,
+    fastenerEstimation: `${FASTENER_STUD_LBS} lb per stud + ${FASTENER_PLATE_LBS_PER_FT} lb per linear foot of plate`,
     baseStudFormula:
       'ceil(wall length ÷ stud spacing) + 1 per wall, plus end, corner, king, jack, and cripple studs',
-    roughOpeningAllowance: `${HEADER_ROUGH_OPENING_ALLOWANCE_IN}" added to opening width for header rough opening`,
+    roughOpeningAllowance: metric
+      ? `${formatSmallLength(HEADER_ROUGH_OPENING_ALLOWANCE_IN, system)} (${HEADER_ROUGH_OPENING_ALLOWANCE_IN}") added to opening width and height for the rough opening`
+      : `${HEADER_ROUGH_OPENING_ALLOWANCE_IN}" added to opening width and height for the rough opening`,
   }
 }
 
+/**
+ * Builds the full framing estimate for a project.
+ *
+ * Unit handling: every quantity is computed in feet/inches internally, so
+ * metric projects (walls in metres, openings in millimetres) produce the same
+ * board counts as the equivalent imperial project. See `types/estimate.ts`
+ * for the unit of each reported field.
+ */
 export function calculateFramingEstimate(project: Project): FramingEstimate {
-  const { walls, openings, settings, materialPrices } = project
+  const { walls, settings, materialPrices } = project
   const system = project.measurementSystem
   const studSpacingIn = getStudSpacingInches(settings)
-  const wastePercent = settings.wastePercent
+  const wastePercent = Math.max(0, safeNumber(settings.wastePercent, 0))
+
+  // Openings whose wall no longer exists cannot be framed; ignore them
+  // everywhere (studs, headers and sheathing) so the estimate stays coherent.
+  const wallIds = new Set(walls.map((w) => w.id))
+  const openings = project.openings.filter((o) => wallIds.has(o.wallId))
 
   let baseStuds = 0
   let totalWallLengthFt = 0
+  let totalWallLengthEntered = 0
   let totalWallAreaSqFt = 0
 
   for (const wall of walls) {
     const lengthIn = lengthToInches(wall.length, system)
     baseStuds += calculateBaseStudsForWall(lengthIn, studSpacingIn)
-    totalWallLengthFt += wall.length
+    totalWallLengthFt += lengthToFeet(wall.length, system)
+    totalWallLengthEntered += wall.length
     totalWallAreaSqFt += areaToSqFeet(wall.length, wall.height, system)
   }
 
@@ -540,17 +584,20 @@ export function calculateFramingEstimate(project: Project): FramingEstimate {
     totalWithWaste: applyWaste(totalRequired, wastePercent),
   }
 
-  const bottomPlateLinearFeet = totalWallLengthFt
   const topMultiplier = settings.topPlate === 'double' ? 2 : 1
-  const topPlateLinearFeet = totalWallLengthFt * topMultiplier
+  // Reported plate lengths stay in the project's own length unit (ft or m).
+  const bottomPlateLinearFeet = totalWallLengthEntered
+  const topPlateLinearFeet = totalWallLengthEntered * topMultiplier
   const totalPlateLinearFeet = bottomPlateLinearFeet + topPlateLinearFeet
+  // Board counts always divide feet by the board length, which is in feet.
+  const totalPlateFeet = totalWallLengthFt * (1 + topMultiplier)
 
   const bottomBoardsRequired = boardPurchaseQty(
-    bottomPlateLinearFeet,
+    totalWallLengthFt,
     settings.boardLength,
   )
   const topBoardsRequired = boardPurchaseQty(
-    topPlateLinearFeet,
+    totalWallLengthFt * topMultiplier,
     settings.boardLength,
   )
 
@@ -603,7 +650,7 @@ export function calculateFramingEstimate(project: Project): FramingEstimate {
 
   const estimatedPounds =
     studBreakdown.totalRequired * FASTENER_STUD_LBS +
-    totalPlateLinearFeet * FASTENER_PLATE_LBS_PER_FT
+    totalPlateFeet * FASTENER_PLATE_LBS_PER_FT
 
   const fasteners: FastenerBreakdown = {
     estimatedPounds: roundTo(estimatedPounds, 2),
@@ -622,6 +669,7 @@ export function calculateFramingEstimate(project: Project): FramingEstimate {
     blocking,
     fasteners,
     wastePercent,
+    totalWallLengthFt,
   )
 
   const subtotal = roundTo(
@@ -632,8 +680,10 @@ export function calculateFramingEstimate(project: Project): FramingEstimate {
   const estimatedTotal = roundTo(subtotal + miscHardware, 2)
 
   const geometry: GeometryTotals = {
-    totalWallLength: roundTo(totalWallLengthFt, 2),
+    totalWallLength: roundTo(totalWallLengthEntered, 2),
+    totalWallLengthFt: roundTo(totalWallLengthFt, 2),
     totalWallArea: roundTo(totalWallAreaSqFt, 2),
+    totalWallAreaDisplay: roundTo(sqFeetToDisplayArea(totalWallAreaSqFt, system), 2),
     wallCount: walls.length,
     openingCount: openings.length,
   }
@@ -666,6 +716,6 @@ export function calculateFramingEstimate(project: Project): FramingEstimate {
     subtotal,
     miscHardware,
     estimatedTotal,
-    assumptions: buildAssumptions(settings, studSpacingIn),
+    assumptions: buildAssumptions(settings, studSpacingIn, system),
   }
 }

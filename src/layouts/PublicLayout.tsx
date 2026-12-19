@@ -1,72 +1,55 @@
-import { useState, useEffect } from 'react'
-import { Outlet, useSearchParams } from 'react-router-dom'
-import { FrameCalcIntro } from '../components/intro'
-import {
-  LandingNavbar,
-  HeroSection,
-  FeaturesSection,
-  Interactive3DSection,
-  FeaturedProjectsSection,
-  SocialProofSection,
-  HowItWorksSection,
-  ContactRfpSection,
-  LandingCtaSection,
-  LandingFooter,
-} from '../components/landing'
+import { Suspense, lazy, useEffect } from 'react'
+import { Outlet, useLocation } from 'react-router-dom'
+import { BuildStorySection, HeroSection, LandingFooter, LandingNavbar } from '../components/landing'
+
+// Everything below the build story is split out of the first paint.
+const LandingSections = lazy(() => import('../components/landing/LandingSections'))
+
+/**
+ * Scrolls to the element named by the URL hash. In-page links go through the
+ * router (so they respect the deployed base path), which does not scroll by
+ * itself; the target may also live in a lazy chunk that has not rendered yet.
+ */
+function useHashScroll(): void {
+  const { hash, key } = useLocation()
+  useEffect(() => {
+    if (!hash) return
+    const id = decodeURIComponent(hash.slice(1))
+    const reduced =
+      typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    let attempts = 0
+    let timer = 0
+    const tryScroll = (): void => {
+      const target = document.getElementById(id)
+      if (target) {
+        target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' })
+        return
+      }
+      if (++attempts < 40) timer = window.setTimeout(tryScroll, 75)
+    }
+    tryScroll()
+    return () => window.clearTimeout(timer)
+  }, [hash, key])
+}
 
 export function PublicLayout() {
-  const [searchParams, setSearchParams] = useSearchParams()
-  const forceIntro = searchParams.get('intro') === '1'
-
-  const [showIntro, setShowIntro] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false
-    if (forceIntro) return true
-    try {
-      return !sessionStorage.getItem('framecalcpro_intro_seen')
-    } catch {
-      return false
-    }
-  })
-
-  useEffect(() => {
-    // Listen for custom replay event from footer or other links
-    const handleReplay = () => {
-      setShowIntro(true)
-    }
-    window.addEventListener('replay-framecalc-intro', handleReplay)
-    return () => {
-      window.removeEventListener('replay-framecalc-intro', handleReplay)
-    }
-  }, [])
-
-  const handleIntroComplete = () => {
-    setShowIntro(false)
-    if (forceIntro) {
-      // Clean up ?intro=1 param from URL
-      searchParams.delete('intro')
-      setSearchParams(searchParams, { replace: true })
-    }
-  }
+  useHashScroll()
 
   return (
-    <div className="min-h-screen bg-[#080C14] text-white flex flex-col selection:bg-brand-500/30 selection:text-white antialiased overflow-x-hidden">
-      {/* Cinematic Beginning Introduction Overlay */}
-      {showIntro && (
-        <FrameCalcIntro
-          onComplete={handleIntroComplete}
-          onSkip={handleIntroComplete}
-        />
-      )}
+    <div className="flex min-h-screen flex-col overflow-x-clip bg-[#080C14] text-white antialiased selection:bg-brand-500/30 selection:text-white">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-3 focus:z-[60] focus:rounded-lg focus:bg-white focus:px-4 focus:py-2.5 focus:text-sm focus:font-semibold focus:text-zinc-900"
+      >
+        Skip to content
+      </a>
 
-      {/* Top Navigation */}
       <LandingNavbar />
 
-      {/* Main landing content */}
-      <main className="flex-1 w-full overflow-x-hidden">
+      <main id="main-content" tabIndex={-1} className="w-full flex-1 scroll-mt-16 outline-none">
         <Outlet />
       </main>
 
-      {/* Modern Dark Construction Footer */}
       <LandingFooter />
     </div>
   )
@@ -74,30 +57,12 @@ export function PublicLayout() {
 
 export function LandingPageContent() {
   return (
-    <div className="space-y-6 sm:space-y-12 pb-16 overflow-x-hidden">
-      {/* 1. Dark Construction Hero Section with 3D Framing Model visual & Stats */}
+    <>
       <HeroSection />
-
-      {/* 2. Powerful Tools for Modern Construction (4 Cards) */}
-      <FeaturesSection />
-
-      {/* 3. Interactive 3D Framing Visualizer (Key showpiece from screenshot) */}
-      <Interactive3DSection />
-
-      {/* 4. Featured Projects (Recent Work: Residential, Commercial, Multi-family, Custom) */}
-      <FeaturedProjectsSection />
-
-      {/* 5. Field Proof Banner (Built on Accuracy) + What Our Users Say (Testimonials) */}
-      <SocialProofSection />
-
-      {/* 6. How It Works (6-step visual workflow) */}
-      <HowItWorksSection />
-
-      {/* 7. Get In Touch & Request for Proposal (RFP) */}
-      <ContactRfpSection />
-
-      {/* 8. Ready to Get Started Call To Action */}
-      <LandingCtaSection />
-    </div>
+      <BuildStorySection />
+      <Suspense fallback={<div className="min-h-screen" aria-hidden="true" />}>
+        <LandingSections />
+      </Suspense>
+    </>
   )
 }

@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom'
-import { ArrowRight, Scaling, Trash2 } from 'lucide-react'
+import { ArrowRight, CircleCheck, Ruler, Scaling, Trash2, TriangleAlert } from 'lucide-react'
 import type { FramingEstimate } from '../../../types/estimate'
 import type { MeasurementSystem } from '../../../types/project'
 import { Alert } from '../../../components/ui/Alert'
@@ -15,6 +15,8 @@ import {
   deleteOpening,
   deleteWall,
   setScale,
+  setWallLengthOverride,
+  tracedWallLengthIn,
   updateOpening,
   updateWall,
   wallLengthIn,
@@ -30,7 +32,15 @@ import {
   resolveOpeningCenter,
   type OpeningIssue,
 } from '../lib/openings'
-import { ARCH_SCALE_PRESETS, presetPixelsPerInch } from '../lib/scale'
+import {
+  ARCH_SCALE_PRESETS,
+  calibrationErrorPct,
+  clickPrecisionInches,
+  formatDifferencePct,
+  presetPixelsPerInch,
+  scaleCheckDifferencePct,
+  scaleCheckVerdict,
+} from '../lib/scale'
 import type { ApplyMode, ApplySummary, SkippedWallReason } from '../lib/toProject'
 import type { OpeningKind, PlanMeta, TakeoffDoc } from '../lib/types'
 import { OPENING_CLEARANCE_IN, wallHeightHint, type Selection } from '../tools'
@@ -41,6 +51,8 @@ export interface WallRow {
   name: string
   lengthIn: number
   heightIn: number
+  /** The length was typed by the user rather than measured from the tracing. */
+  typed?: boolean
   skipped?: SkippedWallReason
 }
 
@@ -91,6 +103,8 @@ export interface TakeoffSidePanelProps {
   onSelect: (selection: Selection | null) => void
   onCommit: (doc: TakeoffDoc) => void
   onStartCalibrate: () => void
+  /** Starts checking the scale against a second known dimension. */
+  onStartCheck: () => void
   onModeChange: (mode: ApplyMode) => void
   onApply: () => void
 }
@@ -104,7 +118,7 @@ const SKIP_LABELS: Record<SkippedWallReason, string> = {
 function Stat({ label, value }: { label: string; value: string }) {
   return (
     <div>
-      <p className="text-xs text-zinc-500">{label}</p>
+      <p className="text-xs text-zinc-600">{label}</p>
       <p className="text-base font-semibold tabular-nums text-zinc-900">{value}</p>
     </div>
   )
@@ -116,18 +130,29 @@ function ScaleCard({
   planMeta,
   onCommit,
   onStartCalibrate,
-}: Pick<TakeoffSidePanelProps, 'system' | 'doc' | 'planMeta' | 'onCommit' | 'onStartCalibrate'>) {
+  onStartCheck,
+}: Pick<
+  TakeoffSidePanelProps,
+  'system' | 'doc' | 'planMeta' | 'onCommit' | 'onStartCalibrate' | 'onStartCheck'
+>) {
   const scale = doc.scale
   const paperPixels = planMeta?.pixelsPerPaperInch
   const activePreset =
     scale?.source === 'preset'
       ? (ARCH_SCALE_PRESETS.find((preset) => preset.label === scale.label)?.id ?? '')
       : ''
+  const checkPct = scale?.check ? scaleCheckDifferencePct(scale.check) : null
+  const verdict = checkPct !== null ? scaleCheckVerdict(checkPct) : null
+  const referenceErrorPct = scale ? calibrationErrorPct(scale) : null
 
   return (
     <Card
       title="Scale"
-      description="Nothing can be measured until the plan has a scale."
+      description={
+        scale
+          ? 'Every length on this page is worked out from this scale.'
+          : 'Nothing can be measured until the plan has a scale.'
+      }
       action={
         scale ? <Badge variant="success">Set</Badge> : <Badge variant="warning">Not set</Badge>
       }
@@ -136,7 +161,7 @@ function ScaleCard({
         {scale ? (
           <p className="text-sm text-zinc-700">
             <span className="font-medium text-zinc-900">{scale.label}</span>
-            <span className="mt-0.5 block text-xs text-zinc-500 tabular-nums">
+            <span className="mt-0.5 block text-sm text-zinc-600 tabular-nums">
               {system === 'imperial'
                 ? `${(scale.pixelsPerInch * 12).toFixed(1)} plan pixels per foot`
                 : `${(scale.pixelsPerInch * 39.3701).toFixed(1)} plan pixels per metre`}
@@ -146,6 +171,49 @@ function ScaleCard({
           <p className="text-sm text-zinc-600">
             Click two ends of a dimension you know, then type its real length.
           </p>
+        )}
+
+        {scale && (
+          <div
+            className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 py-3 text-sm leading-relaxed text-zinc-700"
+            data-testid="scale-accuracy"
+          >
+            <p>
+              <span className="font-medium text-zinc-900">Accuracy:</span> each traced wall is
+              good to about ±{formatSmallLength(clickPrecisionInches(scale), system)} from where
+              the clicks land
+              {referenceErrorPct !== null && referenceErrorPct >= 0.05
+                ? `, plus up to ${formatDifferencePct(referenceErrorPct)} from the calibration line`
+                : ''}
+              . Zoom in before clicking to tighten it.
+            </p>
+            {verdict && checkPct !== null && scale.check ? (
+              <p
+                className={cn(
+                  'flex items-start gap-2 font-medium',
+                  verdict === 'mismatch' ? 'text-amber-800' : 'text-emerald-800',
+                )}
+              >
+                {verdict === 'mismatch' ? (
+                  <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <CircleCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                )}
+                <span>
+                  Checked against a second dimension (
+                  {formatRealLength(scale.check.expectedIn, system)}):{' '}
+                  {formatDifferencePct(checkPct)} difference
+                  {verdict === 'mismatch' ? '. Do not rely on traced lengths yet.' : '.'}
+                </span>
+              </p>
+            ) : (
+              <p className="text-zinc-600">Not yet checked against a second dimension.</p>
+            )}
+            <Button variant="secondary" size="sm" onClick={onStartCheck}>
+              <Ruler className="h-4 w-4" />
+              {scale.check ? 'Check another dimension' : 'Check a second dimension'}
+            </Button>
+          </div>
         )}
 
         <Button variant={scale ? 'secondary' : 'primary'} size="sm" onClick={onStartCalibrate}>
@@ -224,13 +292,49 @@ function SelectionCard({
               return null
             }}
           />
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-sm text-zinc-600">
-              Length{' '}
-              <span className="font-semibold tabular-nums text-zinc-900">
-                {doc.scale ? formatRealLength(wallLengthIn(nodes, wall, doc.scale), system) : '—'}
-              </span>
-            </p>
+          {doc.scale ? (
+            <div className="space-y-2">
+              <LengthField
+                id="plan-takeoff-wall-length"
+                label="Length"
+                valueIn={wallLengthIn(nodes, wall, doc.scale)}
+                system={system}
+                hint={
+                  wall.lengthOverrideIn === undefined
+                    ? 'Measured from the tracing. Type the exact length from the drawing to override it.'
+                    : undefined
+                }
+                onCommit={(inches) => {
+                  onCommit(setWallLengthOverride(doc, wall.id, inches))
+                  return null
+                }}
+              />
+              {wall.lengthOverrideIn !== undefined && (
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950"
+                  data-testid="typed-length-flag"
+                >
+                  <span>
+                    <span className="font-semibold">Typed length.</span> The tracing measures{' '}
+                    <span className="tabular-nums">
+                      {formatRealLength(tracedWallLengthIn(nodes, wall, doc.scale), system)}
+                    </span>
+                    .
+                  </span>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => onCommit(setWallLengthOverride(doc, wall.id, null))}
+                  >
+                    Use traced length
+                  </Button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <p className="text-sm text-zinc-600">Set the scale to see this wall's length.</p>
+          )}
+          <div className="flex justify-end">
             <Button
               variant="ghost"
               size="sm"
@@ -239,7 +343,7 @@ function SelectionCard({
                 onSelect(null)
               }}
             >
-              <Trash2 className="h-3.5 w-3.5 text-red-500" />
+              <Trash2 className="h-3.5 w-3.5 text-rose-700" aria-hidden="true" />
               Delete wall
             </Button>
           </div>
@@ -335,7 +439,7 @@ function SelectionCard({
               onSelect(null)
             }}
           >
-            <Trash2 className="h-3.5 w-3.5 text-red-500" />
+            <Trash2 className="h-3.5 w-3.5 text-rose-700" aria-hidden="true" />
             Delete {opening.kind}
           </Button>
         </div>
@@ -346,7 +450,7 @@ function SelectionCard({
 
 function rowClass(selected: boolean) {
   return cn(
-    'flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left text-sm transition-colors',
+    'flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-brand-600',
     selected
       ? 'border-brand-300 bg-brand-50/60'
       : 'border-transparent hover:border-zinc-200 hover:bg-zinc-50',
@@ -378,7 +482,7 @@ export function TakeoffSidePanel(props: TakeoffSidePanelProps) {
   const lengthUnit = system === 'imperial' ? 'LF' : 'm'
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4" data-testid="takeoff-side-panel">
       <ScaleCard {...props} />
       <SelectionCard {...props} />
 
@@ -404,6 +508,7 @@ export function TakeoffSidePanel(props: TakeoffSidePanelProps) {
                     <span className="min-w-0 truncate font-medium text-zinc-900">{row.name}</span>
                     <span className="flex shrink-0 items-center gap-2 tabular-nums text-zinc-600">
                       {row.skipped && <Badge variant="warning">{SKIP_LABELS[row.skipped]}</Badge>}
+                      {row.typed && <Badge variant="outline">Typed</Badge>}
                       <span>{formatRealLength(row.lengthIn, system)}</span>
                       <span className="text-zinc-400">×</span>
                       <span>{formatRealLength(row.heightIn, system)}</span>
@@ -436,10 +541,10 @@ export function TakeoffSidePanel(props: TakeoffSidePanelProps) {
                         <Badge variant={row.kind === 'door' ? 'brand' : 'default'}>{row.kind}</Badge>
                         {row.issue && <Badge variant="destructive">Does not fit</Badge>}
                       </span>
-                      <span className="shrink-0 text-right text-xs tabular-nums text-zinc-600">
+                      <span className="shrink-0 text-right text-sm tabular-nums text-zinc-700">
                         {formatSmallLength(row.widthIn, system)} ×{' '}
                         {formatSmallLength(row.heightIn, system)}
-                        <span className="block text-zinc-400">{row.wallName}</span>
+                        <span className="block text-xs text-zinc-600">{row.wallName}</span>
                       </span>
                     </button>
                   </li>
@@ -464,7 +569,7 @@ export function TakeoffSidePanel(props: TakeoffSidePanelProps) {
           />
         </div>
         {hasScale && totals.wallCount > 0 && totals.loopCount === 0 && (
-          <p className="mt-2 text-xs text-zinc-500">
+          <p className="mt-2 text-sm text-zinc-600">
             Floor area appears once walls form a closed loop.
           </p>
         )}
@@ -497,7 +602,7 @@ export function TakeoffSidePanel(props: TakeoffSidePanelProps) {
               }
             />
             <Stat label="Estimated total" value={formatCurrency(preview.estimate.estimatedTotal)} />
-            <p className="col-span-2 text-xs leading-relaxed text-zinc-500">
+            <p className="col-span-2 text-sm leading-relaxed text-zinc-600">
               Calculated with this project's framing settings and material prices.
               {system === 'imperial' &&
                 ` Traced wall length: ${formatNumber(inchesToFeet(totals.wallLengthIn), 1)} LF.`}
@@ -526,20 +631,20 @@ export function TakeoffSidePanel(props: TakeoffSidePanelProps) {
                 aria-checked={mode === option.id}
                 onClick={() => onModeChange(option.id)}
                 className={cn(
-                  'cursor-pointer rounded-lg border px-3 py-2 text-left transition-colors',
+                  'min-h-11 cursor-pointer rounded-lg border px-3 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-brand-600',
                   mode === option.id
                     ? 'border-brand-300 bg-brand-50/60'
                     : 'border-zinc-200 hover:bg-zinc-50',
                 )}
               >
                 <span className="block text-sm font-semibold text-zinc-900">{option.title}</span>
-                <span className="block text-xs text-zinc-500">{option.detail}</span>
+                <span className="block text-xs text-zinc-600">{option.detail}</span>
               </button>
             ))}
           </div>
 
           {mode === 'replace' && existingWallCount > 0 && (
-            <p className="text-xs text-zinc-600">
+            <p className="text-sm text-zinc-600">
               You will be asked to confirm before {existingWallCount} existing wall
               {existingWallCount === 1 ? ' is' : 's are'} removed.
             </p>

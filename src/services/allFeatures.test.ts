@@ -72,7 +72,7 @@ function createSampleProject(): Project {
 }
 
 describe('All Features & Currency Verification', () => {
-  describe('1. Currency System (Indian Rupee ₹)', () => {
+  describe('1. Currency System (default: Indian Rupee)', () => {
     it('formats amounts in Indian Rupees with ₹ symbol and en-IN grouping', () => {
       const formattedSmall = formatCurrency(500)
       expect(formattedSmall).toContain('₹')
@@ -221,19 +221,19 @@ describe('All Features & Currency Verification', () => {
     })
   })
 
-  describe('5. CSV Export Service with Rupee Headers', () => {
-    it('generates CSV content with Rupee currency columns (₹)', () => {
+  describe('5. CSV Export Service', () => {
+    it('labels money columns with the workspace currency code (default INR)', () => {
       const project = createSampleProject()
       const estimate = calculateFramingEstimate(project)
       const csv = generateCsvContent(project, estimate)
 
-      expect(csv).toContain('Project Name')
-      expect(csv).toContain('Unit Cost (₹)')
-      expect(csv).toContain('Total Cost (₹)')
+      expect(csv).toContain('"Project","Sample Residential Framing"')
+      expect(csv).toContain('Unit cost (INR)')
+      expect(csv).toContain('Total cost (INR)')
       expect(csv).toContain('Subtotal')
-      expect(csv).toContain('Estimated Total')
-      expect(csv).not.toContain('Unit Cost ($)')
-      expect(csv).not.toContain('Total Cost ($)')
+      expect(csv).toContain('Estimated total')
+      expect(csv).not.toContain('₹')
+      expect(csv).not.toContain('$')
     })
   })
 

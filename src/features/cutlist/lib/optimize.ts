@@ -65,7 +65,19 @@ export interface OptimizeOptions {
   exactMaxPieces?: number
   /** Node budget for the exact search. Default 250,000. */
   exactNodeBudget?: number
+  /**
+   * Boards already on hand (leftover offcuts). They cost nothing and are filled
+   * before any stock is bought. The end trim applies to them as well.
+   */
+  inventory?: InventoryBoard[]
 }
+
+export interface InventoryBoard {
+  lengthIn: number
+  quantity: number
+}
+
+export type BoardSource = 'purchased' | 'inventory'
 
 export interface BoardCut {
   id: string
@@ -73,6 +85,8 @@ export interface BoardCut {
 }
 
 export interface StockBoard {
+  /** 'inventory' boards are offcuts on hand: price 0, not part of the order. */
+  source: BoardSource
   stockLengthIn: number
   price: number
   /** Cuts in the order they come off the board (longest first). */
@@ -92,11 +106,15 @@ export interface BoardsByLength {
 }
 
 export interface PlanTotals {
+  /** Boards to buy. Offcuts on hand are counted in `inventoryBoards`. */
   boards: number
   boardsByLength: BoardsByLength[]
   purchasedIn: number
+  /** Offcuts on hand that the plan cuts from, and their total length. */
+  inventoryBoards: number
+  inventoryIn: number
   usedIn: number
-  /** purchased - used: kerf + trim + every offcut. */
+  /** purchased + on hand - used: kerf + trim + every offcut. */
   wasteIn: number
   wastePercent: number
   kerfLossIn: number
@@ -568,6 +586,8 @@ function emptyTotals(): PlanTotals {
     boards: 0,
     boardsByLength: [],
     purchasedIn: 0,
+    inventoryBoards: 0,
+    inventoryIn: 0,
     usedIn: 0,
     wasteIn: 0,
     wastePercent: 0,
@@ -584,8 +604,6 @@ export function summarizeBoards(boards: StockBoard[]): PlanTotals {
   const totals = emptyTotals()
   const byLength = new Map<number, BoardsByLength>()
   for (const board of boards) {
-    totals.boards++
-    totals.purchasedIn += board.stockLengthIn
     totals.usedIn += board.usedIn
     totals.kerfLossIn += board.kerfLossIn
     totals.trimLossIn += board.trimIn
@@ -594,19 +612,54 @@ export function summarizeBoards(boards: StockBoard[]): PlanTotals {
       totals.reusableOffcutIn += board.offcutIn
       totals.reusableOffcuts++
     }
+    if (board.source === 'inventory') {
+      totals.inventoryBoards++
+      totals.inventoryIn += board.stockLengthIn
+      continue
+    }
+    totals.boards++
+    totals.purchasedIn += board.stockLengthIn
     totals.cost += board.price
     const entry = byLength.get(board.stockLengthIn)
     if (entry) entry.count++
     else byLength.set(board.stockLengthIn, { lengthIn: board.stockLengthIn, price: board.price, count: 1 })
   }
   totals.cost = Math.round(totals.cost * 100) / 100
-  totals.wasteIn = Math.max(0, totals.purchasedIn - totals.usedIn)
-  totals.wastePercent = totals.purchasedIn > 0 ? (totals.wasteIn / totals.purchasedIn) * 100 : 0
+  const stockIn = totals.purchasedIn + totals.inventoryIn
+  totals.wasteIn = Math.max(0, stockIn - totals.usedIn)
+  totals.wastePercent = stockIn > 0 ? (totals.wasteIn / stockIn) * 100 : 0
   totals.boardsByLength = Array.from(byLength.values()).sort((a, b) => a.lengthIn - b.lengthIn)
   return totals
 }
 
-export function optimizeCuts(
+/** Usable stock, shortest first, one entry per length (cheapest price wins). */
+function usableStocks(stockLengths: StockLength[], trimIn: number, kerfTicks: number): Stock[] {
+  const stockByLength = new Map<number, Stock>()
+  for (const entry of stockLengths) {
+    if (!Number.isFinite(entry.lengthIn) || !Number.isFinite(entry.price)) continue
+    const usableTicks = Math.floor((entry.lengthIn - trimIn) * TICKS_PER_INCH + 1e-6)
+    if (usableTicks <= 0) continue
+    const lenTicks = Math.round(entry.lengthIn * TICKS_PER_INCH)
+    const price = Math.max(0, entry.price)
+    const stock: Stock = {
+      lengthIn: entry.lengthIn,
+      price,
+      lenTicks,
+      cents: Math.round(price * 100),
+      cap: usableTicks + kerfTicks,
+    }
+    const existing = stockByLength.get(lenTicks)
+    if (!existing || stock.cents < existing.cents) stockByLength.set(lenTicks, stock)
+  }
+  return Array.from(stockByLength.values()).sort((a, b) => a.lenTicks - b.lenTicks)
+}
+
+function pieceTicks(lengthIn: number): number {
+  return Math.ceil(lengthIn * TICKS_PER_INCH - 1e-6)
+}
+
+/** The plan when every board has to be bought. */
+function optimizePurchased(
   pieces: OptimizePiece[],
   stockLengths: StockLength[],
   options: OptimizeOptions = {},
@@ -629,25 +682,7 @@ export function optimizeCuts(
     errors: [],
   }
 
-  // Usable stock, shortest first, one entry per length (cheapest price wins).
-  const stockByLength = new Map<number, Stock>()
-  for (const entry of stockLengths) {
-    if (!Number.isFinite(entry.lengthIn) || !Number.isFinite(entry.price)) continue
-    const usableTicks = Math.floor((entry.lengthIn - trimIn) * TICKS_PER_INCH + 1e-6)
-    if (usableTicks <= 0) continue
-    const lenTicks = Math.round(entry.lengthIn * TICKS_PER_INCH)
-    const price = Math.max(0, entry.price)
-    const stock: Stock = {
-      lengthIn: entry.lengthIn,
-      price,
-      lenTicks,
-      cents: Math.round(price * 100),
-      cap: usableTicks + kerfTicks,
-    }
-    const existing = stockByLength.get(lenTicks)
-    if (!existing || stock.cents < existing.cents) stockByLength.set(lenTicks, stock)
-  }
-  const stocks = Array.from(stockByLength.values()).sort((a, b) => a.lenTicks - b.lenTicks)
+  const stocks = usableStocks(stockLengths, trimIn, kerfTicks)
 
   const valid = pieces.filter((piece) => Number.isFinite(piece.lengthIn) && piece.lengthIn > 0)
   if (valid.length === 0) return result
@@ -664,7 +699,7 @@ export function optimizeCuts(
   const queues = new Map<number, OptimizePiece[]>()
   const overLength: OptimizePiece[] = []
   for (const piece of valid) {
-    const ticks = Math.ceil(piece.lengthIn * TICKS_PER_INCH - 1e-6)
+    const ticks = pieceTicks(piece.lengthIn)
     if (ticks + kerfTicks > capMax) {
       overLength.push(piece)
       continue
@@ -762,6 +797,7 @@ export function optimizeCuts(
       const offcutRaw = usableIn - usedIn - cuts.length * kerfIn
       const offcutIn = offcutRaw > 1e-9 ? offcutRaw : 0
       result.boards.push({
+        source: 'purchased',
         stockLengthIn: layout.stock.lengthIn,
         price: layout.stock.price,
         cuts,
@@ -790,4 +826,247 @@ export function optimizeCuts(
   result.provenOptimal = proven && overLength.length === 0
   result.method = method
   return result
+}
+
+interface InventorySlot {
+  lengthIn: number
+  /** Usable ticks + kerf ticks, the same convention as `Stock.cap`. */
+  cap: number
+  left: number
+}
+
+/** Valid inventory, one slot per distinct length, shortest first. */
+function inventorySlots(inventory: InventoryBoard[] | undefined, trimIn: number, kerfTicks: number): InventorySlot[] {
+  const byLength = new Map<number, InventorySlot>()
+  for (const entry of inventory ?? []) {
+    if (!Number.isFinite(entry.lengthIn) || !Number.isFinite(entry.quantity)) continue
+    const quantity = Math.floor(entry.quantity)
+    const usableTicks = Math.floor((entry.lengthIn - trimIn) * TICKS_PER_INCH + 1e-6)
+    if (quantity <= 0 || usableTicks <= 0) continue
+    const key = Math.round(entry.lengthIn * TICKS_PER_INCH)
+    const slot = byLength.get(key)
+    if (slot) slot.left += quantity
+    else byLength.set(key, { lengthIn: entry.lengthIn, cap: usableTicks + kerfTicks, left: quantity })
+  }
+  return Array.from(byLength.values()).sort((a, b) => a.cap - b.cap)
+}
+
+interface Candidate {
+  inventoryBoards: StockBoard[]
+  purchased: OptimizeResult
+}
+
+function placedCount(candidate: Candidate): number {
+  let count = 0
+  for (const board of candidate.inventoryBoards) count += board.cuts.length
+  for (const board of candidate.purchased.boards) count += board.cuts.length
+  return count
+}
+
+/**
+ * Cutting plan for one lumber size.
+ *
+ * With `options.inventory`, boards on hand are used first and at zero cost:
+ *   A. Fill the inventory boards as tightly as possible (pieces too long for
+ *      any stock length go first, then best-fit patterns), then plan the rest
+ *      from purchased stock.
+ *   B. Take the plan without inventory and move whole boards onto inventory
+ *      boards that can hold them.
+ * The better of the two is returned. B only ever removes purchased boards, so
+ * the order is never larger or dearer than it would be without inventory.
+ */
+export function optimizeCuts(
+  pieces: OptimizePiece[],
+  stockLengths: StockLength[],
+  options: OptimizeOptions = {},
+): OptimizeResult {
+  const base = optimizePurchased(pieces, stockLengths, options)
+  const kerfIn = Math.max(0, options.kerfIn ?? DEFAULT_KERF_IN)
+  const trimIn = Math.max(0, options.trimIn ?? 0)
+  const objective: Objective = options.objective ?? 'waste'
+  const minReusable = Math.max(0, options.minReusableOffcutIn ?? DEFAULT_MIN_REUSABLE_OFFCUT_IN)
+  const kerfTicks = Math.ceil(kerfIn * TICKS_PER_INCH - 1e-6)
+
+  const slots = inventorySlots(options.inventory, trimIn, kerfTicks)
+  const valid = pieces.filter((piece) => Number.isFinite(piece.lengthIn) && piece.lengthIn > 0)
+  if (slots.length === 0 || valid.length === 0) return base
+
+  // Distinct piece lengths, longest first, each with its queue of pieces.
+  const queues = new Map<number, OptimizePiece[]>()
+  for (const piece of valid) {
+    const ticks = pieceTicks(piece.lengthIn)
+    const queue = queues.get(ticks)
+    if (queue) queue.push(piece)
+    else queues.set(ticks, [piece])
+  }
+  const lengths = Array.from(queues.keys()).sort((a, b) => b - a)
+  const eff = lengths.map((ticks) => ticks + kerfTicks)
+  const largestSlot = slots[slots.length - 1].cap
+  if (eff[eff.length - 1] > largestSlot) return base // nothing fits on any board on hand
+
+  const stocks = usableStocks(stockLengths, trimIn, kerfTicks)
+  let capMax = 0
+  for (const stock of stocks) capMax = Math.max(capMax, stock.cap)
+
+  const makeBoard = (lengthIn: number, cuts: BoardCut[]): StockBoard => {
+    const usedIn = cuts.reduce((sum, cut) => sum + cut.lengthIn, 0)
+    const usableIn = lengthIn - trimIn
+    const offcutRaw = usableIn - usedIn - cuts.length * kerfIn
+    const offcutIn = offcutRaw > 1e-9 ? offcutRaw : 0
+    return {
+      source: 'inventory',
+      stockLengthIn: lengthIn,
+      price: 0,
+      cuts,
+      usedIn,
+      kerfLossIn: Math.max(0, usableIn - usedIn - offcutIn),
+      trimIn,
+      offcutIn,
+      offcutReusable: offcutIn > 0 && offcutIn >= minReusable,
+    }
+  }
+
+  // Candidate A: inventory first, then buy for what is left.
+  const candidateA = ((): Candidate => {
+    const free = slots.map((slot) => ({ ...slot }))
+    const avail = lengths.map((ticks) => (queues.get(ticks) as OptimizePiece[]).length)
+    const cursors: number[] = new Array<number>(lengths.length).fill(0)
+    const boards: StockBoard[] = []
+    const fillBudget = 4000
+    const apply = (slot: InventorySlot, counts: number[], times: number): void => {
+      for (let copy = 0; copy < times; copy++) {
+        const cuts: BoardCut[] = []
+        for (let j = 0; j < counts.length; j++) {
+          for (let k = 0; k < counts[j]; k++) {
+            const piece = (queues.get(lengths[j]) as OptimizePiece[])[cursors[j]++]
+            cuts.push({ id: piece.id, lengthIn: piece.lengthIn })
+          }
+        }
+        boards.push(makeBoard(slot.lengthIn, cuts))
+      }
+      for (let j = 0; j < counts.length; j++) avail[j] -= counts[j] * times
+      slot.left -= times
+    }
+    const repeats = (slot: InventorySlot, counts: number[]): number => {
+      let times = slot.left
+      for (let j = 0; j < counts.length; j++) {
+        if (counts[j] > 0) times = Math.min(times, Math.floor(avail[j] / counts[j]))
+      }
+      return Math.max(1, times)
+    }
+
+    // Pieces no purchasable board can hold: the shortest board on hand that fits.
+    for (let j = 0; j < eff.length && eff[j] > capMax; j++) {
+      while (avail[j] > 0) {
+        const slot = free.find((candidate) => candidate.left > 0 && candidate.cap >= eff[j])
+        if (!slot) break
+        avail[j]--
+        const fill = maxFill(eff, avail, slot.cap - eff[j], fillBudget)
+        avail[j]++
+        const counts = fill.counts.slice()
+        counts[j]++
+        apply(slot, counts, 1)
+      }
+    }
+    // Then the tightest fill of any remaining board, repeated while it lasts.
+    for (;;) {
+      let bestSlot: InventorySlot | null = null
+      let bestCounts: number[] = []
+      let bestSlack = Number.POSITIVE_INFINITY
+      for (const slot of free) {
+        if (slot.left <= 0) continue
+        const fill = maxFill(eff, avail, slot.cap, fillBudget)
+        if (fill.load <= 0) continue
+        const slack = slot.cap - fill.load
+        if (slack < bestSlack) {
+          bestSlot = slot
+          bestCounts = fill.counts
+          bestSlack = slack
+        }
+      }
+      if (!bestSlot) break
+      apply(bestSlot, bestCounts, repeats(bestSlot, bestCounts))
+    }
+
+    const remaining: OptimizePiece[] = []
+    for (let j = 0; j < lengths.length; j++) {
+      remaining.push(...(queues.get(lengths[j]) as OptimizePiece[]).slice(cursors[j]))
+    }
+    return { inventoryBoards: boards, purchased: optimizePurchased(remaining, stockLengths, options) }
+  })()
+
+  // Candidate B: the plan without inventory, whole boards moved onto boards on hand.
+  const candidateB = ((): Candidate => {
+    const free = slots.map((slot) => ({ ...slot }))
+    const weight = (board: StockBoard): number => (objective === 'cost' ? board.price : board.stockLengthIn)
+    const order = base.boards
+      .map((board, index) => ({ board, index }))
+      .sort((a, b) => weight(b.board) - weight(a.board) || a.index - b.index)
+    const moved = new Set<number>()
+    const boards: StockBoard[] = []
+    for (const { board, index } of order) {
+      let load = 0
+      for (const cut of board.cuts) load += pieceTicks(cut.lengthIn) + kerfTicks
+      const slot = free.find((candidate) => candidate.left > 0 && candidate.cap >= load)
+      if (!slot) continue
+      slot.left--
+      moved.add(index)
+      boards.push(makeBoard(slot.lengthIn, board.cuts))
+    }
+    const kept = base.boards.filter((_, index) => !moved.has(index))
+    return { inventoryBoards: boards, purchased: { ...base, boards: kept, totals: summarizeBoards(kept) } }
+  })()
+
+  const primary = (c: Candidate): number =>
+    objective === 'cost' ? Math.round(c.purchased.totals.cost * 100) : c.purchased.totals.purchasedIn
+  const secondary = (c: Candidate): number =>
+    objective === 'cost' ? c.purchased.totals.purchasedIn : Math.round(c.purchased.totals.cost * 100)
+  const aWins = ((): boolean => {
+    const placed = placedCount(candidateA) - placedCount(candidateB)
+    if (placed !== 0) return placed > 0
+    if (Math.abs(primary(candidateA) - primary(candidateB)) > 1e-6) return primary(candidateA) < primary(candidateB)
+    if (Math.abs(secondary(candidateA) - secondary(candidateB)) > 1e-6) {
+      return secondary(candidateA) < secondary(candidateB)
+    }
+    return candidateA.purchased.totals.boards <= candidateB.purchased.totals.boards
+  })()
+  const chosen = aWins ? candidateA : candidateB
+  const boards = [...chosen.inventoryBoards, ...chosen.purchased.boards]
+  const totals = summarizeBoards(boards)
+
+  // Lower bound: whatever does not fit on the boards on hand must be bought,
+  // at no better than the best price (or length) per usable tick.
+  let placedTicks = 0
+  for (const board of boards) for (const cut of board.cuts) placedTicks += pieceTicks(cut.lengthIn) + kerfTicks
+  let inventoryCap = 0
+  for (const slot of slots) inventoryCap += slot.cap * slot.left
+  const mustBuy = Math.max(0, placedTicks - inventoryCap)
+  let lenRatio = 0
+  let centsRatio = 0
+  if (stocks.length > 0) {
+    lenRatio = Number.POSITIVE_INFINITY
+    centsRatio = Number.POSITIVE_INFINITY
+    for (const stock of stocks) {
+      lenRatio = Math.min(lenRatio, stock.lenTicks / stock.cap)
+      centsRatio = Math.min(centsRatio, stock.cents / stock.cap)
+    }
+  }
+  const shave = (value: number): number => Math.max(0, Math.ceil(value * (1 - 1e-9) - 1e-6))
+  const lowerBound: PlanBounds = {
+    boards: capMax > 0 ? Math.ceil(mustBuy / capMax) : 0,
+    purchasedIn: shave(mustBuy * lenRatio) / TICKS_PER_INCH,
+    cost: shave(mustBuy * centsRatio) / 100,
+  }
+  const errors = chosen.purchased.errors
+  const achieved = objective === 'cost' ? totals.cost : totals.purchasedIn
+  const bound = objective === 'cost' ? lowerBound.cost : lowerBound.purchasedIn
+  return {
+    boards,
+    totals,
+    lowerBound,
+    ffdBaseline: base.ffdBaseline,
+    provenOptimal: errors.length === 0 && achieved <= bound + 1e-9,
+    method: chosen.purchased.method,
+    errors,
+  }
 }

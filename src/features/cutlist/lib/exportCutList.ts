@@ -4,6 +4,7 @@ import { DISCLAIMER } from '../../../data/constants'
 import type { Project } from '../../../types/project'
 import { formatNumber } from '../../../utils/calculations'
 import { formatCutLength, formatPercent, formatRunLength, formatStockLength } from './format'
+import { currencyCode, formatMoneyAscii } from './money'
 import { CUT_LIST_ASSUMPTIONS, ROLE_LABELS, ROLE_SHORT_LABELS, type PieceRole } from './pieces'
 import {
   formatBoardNumbers,
@@ -39,7 +40,9 @@ export function generateCutListCsv(project: Project, plan: CutListPlan, settings
     csvRow(['End Trim per Board (in)', formatNumber(settings.trimIn, 4)]),
     csvRow(['Boards', plan.totals.boards]),
     csvRow(['Waste %', plan.totals.wastePercent.toFixed(2)]),
+    csvRow(['Offcuts On Hand Used', plan.totals.inventoryBoards]),
     csvRow(['Lumber Cost', plan.totals.cost.toFixed(2)]),
+    csvRow(['Currency', currencyCode()]),
     csvRow(['Generated On', new Date().toLocaleDateString()]),
     '',
     csvRow(['SHOPPING LIST']),
@@ -62,7 +65,9 @@ export function generateCutListCsv(project: Project, plan: CutListPlan, settings
     csvRow(['CUT LIST']),
     csvRow([
       'Lumber Size',
+      'Source',
       'Stock Length',
+      'Stock Length (in)',
       'Board #',
       'Cut #',
       'Piece',
@@ -81,7 +86,9 @@ export function generateCutListCsv(project: Project, plan: CutListPlan, settings
         rows.push(
           csvRow([
             size.label,
+            board.source === 'inventory' ? 'on hand' : 'buy',
             formatStockLength(board.stockLengthIn, system),
+            formatNumber(board.stockLengthIn, 3),
             board.number,
             index + 1,
             ROLE_LABELS[cut.role],
@@ -110,9 +117,22 @@ export function exportCutListCsv(project: Project, plan: CutListPlan, settings: 
   URL.revokeObjectURL(url)
 }
 
-/** jsPDF's built-in fonts have no rupee glyph, so the PDF spells the currency. */
+/**
+ * jsPDF's built-in fonts have no glyph for most currency symbols, so the PDF
+ * prints the ISO code of whatever currency the app is formatting in.
+ */
 function pdfMoney(value: number): string {
-  return `Rs ${formatNumber(value, 2)}`
+  return formatMoneyAscii(value)
+}
+
+/** The built-in PDF fonts are Latin-1 only; anything else would print as garbage. */
+function pdfText(text: string): string {
+  return text
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201c\u201d]/g, '"')
+    .replace(/[\u2013\u2014\u2212]/g, '-')
+    .replace(/\u00d7/g, 'x')
+    .replace(/[^\x20-\x7e\u00a1-\u00ff]/g, '?')
 }
 
 type Rgb = [number, number, number]
@@ -177,12 +197,15 @@ function drawBoardGroup(
   doc.setFontSize(8)
   doc.setTextColor(24, 24, 27)
   doc.setFont('helvetica', 'bold')
-  doc.text(`${formatStockLength(group.stockLengthIn, system)}  x ${group.count}`, PAGE_LEFT, y)
+  const onHand = group.source === 'inventory'
+  const title = `${onHand ? formatCutLength(group.stockLengthIn, system) : formatStockLength(group.stockLengthIn, system)}  x ${group.count}`
+  doc.text(title, PAGE_LEFT, y)
+  const titleWidth = doc.getTextWidth(title)
   doc.setFont('helvetica', 'normal')
-  doc.setTextColor(113, 113, 122)
+  doc.setTextColor(82, 82, 91)
   doc.text(
-    `Board${group.count > 1 ? 's' : ''} ${formatBoardNumbers(group.boardNumbers)}`,
-    PAGE_LEFT + 30,
+    `${onHand ? 'OFFCUT ON HAND, not bought  |  ' : ''}Board${group.count > 1 ? 's' : ''} ${formatBoardNumbers(group.boardNumbers)}`,
+    PAGE_LEFT + Math.max(30, titleWidth + 4),
     y,
   )
   const top = y + 1.5
@@ -256,7 +279,7 @@ export function buildCutListPdf(project: Project, plan: CutListPlan, settings: C
   y += 8
   doc.setFontSize(14)
   doc.setTextColor(24, 24, 27)
-  doc.text(project.name, 14, y)
+  doc.text(pdfText(project.name), 14, y)
 
   y += 6
   doc.setFontSize(8.5)
@@ -278,7 +301,11 @@ export function buildCutListPdf(project: Project, plan: CutListPlan, settings: C
   doc.setFontSize(8)
   doc.setTextColor(39, 39, 42)
   const t = plan.totals
-  doc.text(`Boards to buy: ${t.boards}`, 18, y + 13)
+  doc.text(
+    `Boards to buy: ${t.boards}${t.inventoryBoards > 0 ? ` (+ ${t.inventoryBoards} on hand)` : ''}`,
+    18,
+    y + 13,
+  )
   doc.text(`Lumber bought: ${formatRunLength(t.purchasedIn, system)}`, 18, y + 19)
   doc.text(`Lumber cost: ${pdfMoney(t.cost)}`, 18, y + 25)
   doc.text(`Waste: ${formatPercent(t.wastePercent)} (${formatRunLength(t.wasteIn, system)})`, 80, y + 13)
@@ -375,20 +402,33 @@ export function buildCutListPdf(project: Project, plan: CutListPlan, settings: C
       }
       doc.setFontSize(10)
       doc.setTextColor(24, 24, 27)
-      doc.text(`${ticket.wallName} (${ticket.pieces} pieces)`, 14, y + 5)
+      doc.text(pdfText(`${ticket.wallName} (${ticket.pieces} pieces)`), 14, y + 5)
       autoTable(doc, {
         startY: y + 7,
-        head: [['Size', 'Piece', 'Opening', 'Cut Length', 'Qty']],
+        head: [['Done', 'Qty', 'Cut Length', 'Piece', 'Size', 'Opening']],
         body: ticket.lines.map((line) => [
-          line.sizeLabel,
-          `${ROLE_LABELS[line.role]}${line.inEstimate ? '' : ' *'}`,
-          line.openingName ?? '-',
-          formatCutLength(line.lengthIn, system),
+          '',
           String(line.quantity),
+          formatCutLength(line.lengthIn, system),
+          `${ROLE_LABELS[line.role]}${line.inEstimate ? '' : ' *'}`,
+          line.sizeLabel,
+          pdfText(line.openingName ?? '-'),
         ]),
-        styles: { fontSize: 7.5, cellPadding: 1.6 },
+        styles: { fontSize: 8, cellPadding: 1.8 },
         headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255] },
-        columnStyles: { 3: { halign: 'right' }, 4: { halign: 'right' } },
+        columnStyles: {
+          0: { cellWidth: 12 },
+          1: { halign: 'right', fontStyle: 'bold', cellWidth: 12 },
+          2: { fontStyle: 'bold' },
+        },
+        // An empty tick box per line, so the page works as a crew checklist.
+        didDrawCell: (data) => {
+          if (data.section !== 'body' || data.column.index !== 0) return
+          const side = 3
+          doc.setDrawColor(24, 24, 27)
+          doc.setLineWidth(0.3)
+          doc.rect(data.cell.x + 2, data.cell.y + (data.cell.height - side) / 2, side, side, 'S')
+        },
       })
       y = lastTableY(doc, y + 20) + 4
     }
@@ -414,7 +454,7 @@ export function buildCutListPdf(project: Project, plan: CutListPlan, settings: C
   doc.setFontSize(7)
   doc.setTextColor(82, 82, 91)
   for (const text of [...CUT_LIST_ASSUMPTIONS, ...plan.notes, ...CUT_LIST_LIMITS]) {
-    const lines = doc.splitTextToSize(`- ${text}`, 180) as string[]
+    const lines = doc.splitTextToSize(pdfText(`- ${text}`), 180) as string[]
     if (y + lines.length * 3.4 > PAGE_BOTTOM) {
       doc.addPage()
       y = 18
@@ -429,7 +469,7 @@ export function buildCutListPdf(project: Project, plan: CutListPlan, settings: C
   }
   doc.setFontSize(6.5)
   doc.setTextColor(161, 161, 170)
-  doc.text(doc.splitTextToSize(DISCLAIMER, 180) as string[], 14, y)
+  doc.text(doc.splitTextToSize(pdfText(DISCLAIMER), 180) as string[], 14, y)
 
   return doc
 }

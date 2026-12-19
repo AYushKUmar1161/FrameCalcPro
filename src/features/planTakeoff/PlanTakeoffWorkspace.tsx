@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { DragEvent as ReactDragEvent } from 'react'
-import { FileUp, ImageOff, LayoutTemplate, Scaling } from 'lucide-react'
+import { FileUp, ImageOff, LayoutTemplate, Ruler, Scaling, X } from 'lucide-react'
 import type { Project } from '../../types/project'
 import { Alert } from '../../components/ui/Alert'
 import { Badge } from '../../components/ui/Badge'
@@ -8,6 +8,7 @@ import { Button } from '../../components/ui/Button'
 import { Modal } from '../../components/ui/Modal'
 import { Select } from '../../components/ui/Select'
 import { calculateFramingEstimate } from '../../services/framingCalculator'
+import { cn } from '../../lib/cn'
 import { generateId } from '../../utils/id'
 import { CalibrateModal } from './components/CalibrateModal'
 import { PlanCanvas } from './components/PlanCanvas'
@@ -19,7 +20,9 @@ import {
   type TakeoffTotals,
   type WallRow,
 } from './components/TakeoffSidePanel'
+import { SHEET_PEEK_PX, TakeoffSheet } from './components/TakeoffSheet'
 import { TakeoffToolbar } from './components/TakeoffToolbar'
+import { useMatchMedia } from './hooks/useMatchMedia'
 import {
   DEFAULT_WALL_HEIGHT_IN_IMPERIAL,
   DEFAULT_WALL_HEIGHT_IN_METRIC,
@@ -30,6 +33,7 @@ import {
   deleteWall,
   rescaleDoc,
   setScale,
+  splitWallsAtJunctions,
   wallLengthIn,
 } from './lib/doc'
 import { distance, findClosedLoops } from './lib/geometry'
@@ -104,6 +108,7 @@ interface PendingPlan {
 }
 
 const EMPTY_LINKS: AppliedLinks = { walls: {}, openings: {} }
+const PHONE_NOTE_KEY = 'framecalcpro_plan_takeoff_phone_note_dismissed'
 
 function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? '' : 's'}`
@@ -152,10 +157,13 @@ export function PlanTakeoffWorkspace({
   const [stored] = useState<StoredSession | null>(() => loadStoredSession(projectId))
   const [history, dispatch] = useReducer(
     historyReducer,
-    stored?.doc ??
-      createEmptyDoc(
-        system === 'imperial' ? DEFAULT_WALL_HEIGHT_IN_IMPERIAL : DEFAULT_WALL_HEIGHT_IN_METRIC,
-      ),
+    // Tracings saved before junctions were split are repaired on load, so
+    // rooms closed by an interior wall are detected.
+    stored?.doc
+      ? splitWallsAtJunctions(stored.doc, generateId)
+      : createEmptyDoc(
+          system === 'imperial' ? DEFAULT_WALL_HEIGHT_IN_IMPERIAL : DEFAULT_WALL_HEIGHT_IN_METRIC,
+        ),
     createHistory,
   )
   const doc = history.present
@@ -181,6 +189,24 @@ export function PlanTakeoffWorkspace({
   const [calibration, setCalibration] = useState<{ a: Point; b: Point } | null>(null)
   const [pendingPlan, setPendingPlan] = useState<PendingPlan | null>(null)
   const [confirmReplace, setConfirmReplace] = useState(false)
+  /** What the calibrate tool's two clicks are for. */
+  const [calibrateIntent, setCalibrateIntent] = useState<'set' | 'check'>('set')
+  /** Offer to check the scale straight after it was calibrated. */
+  const [checkPrompt, setCheckPrompt] = useState(false)
+  const [sheetOpen, setSheetOpen] = useState(false)
+  const [phoneNoteDismissed, setPhoneNoteDismissed] = useState(() => {
+    try {
+      return localStorage.getItem(PHONE_NOTE_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+  const toolsRef = useRef<HTMLDivElement>(null)
+
+  // Below 1024px the side panel becomes a sheet over the bottom of the canvas.
+  const wide = useMatchMedia('(min-width: 1280px)', true)
+  const phone = useMatchMedia('(max-width: 479px)')
+  const coarse = useMatchMedia('(pointer: coarse)')
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const planUrlRef = useRef<string | null>(null)
@@ -299,6 +325,7 @@ export function PlanTakeoffWorkspace({
       name: wall.name,
       lengthIn: doc.scale ? wallLengthIn(nodes, wall, doc.scale) : 0,
       heightIn: wall.heightIn,
+      typed: wall.lengthOverrideIn !== undefined,
       skipped: skipped.get(wall.id),
     }))
   }, [doc, nodes, preview])
@@ -338,10 +365,21 @@ export function PlanTakeoffWorkspace({
     const definition = TOOLS.find((t) => t.id === next)
     if (definition?.needsScale && !doc.scale) {
       onToast('Set the plan scale first: calibrate from a known dimension.', 'info')
+      setCalibrateIntent('set')
       setTool('calibrate')
       return
     }
+    if (next === 'calibrate') setCalibrateIntent('set')
     setTool(next)
+  }
+
+  const startCheck = () => {
+    if (!doc.scale) return
+    setCalibrateIntent('check')
+    setCheckPrompt(false)
+    setSheetOpen(false)
+    setSelection(null)
+    setTool('calibrate')
   }
 
   const deleteSelection = () => {
@@ -403,10 +441,12 @@ export function PlanTakeoffWorkspace({
     setLoadError(null)
     setApplied(null)
 
+    setCheckPrompt(false)
     if (tracing === 'fresh') {
       dispatch({ type: 'reset', doc: createEmptyDoc(doc.defaultWallHeightIn) })
       setLinks(EMPTY_LINKS)
       setSelection(null)
+      setCalibrateIntent('set')
       setTool('calibrate')
     } else if (tracing === 'rescale' && planMeta) {
       dispatch({ type: 'reset', doc: rescaleDoc(doc, loaded.meta.width / planMeta.width) })
@@ -519,11 +559,24 @@ export function PlanTakeoffWorkspace({
         pixelsPerInch,
         source: 'calibration',
         label: `Calibrated: ${formatRealLength(inches, system)} reference`,
+        referencePixels: distance(calibration.a, calibration.b),
       }),
     )
     setCalibration(null)
+    setCalibrateIntent('set')
+    setCheckPrompt(true)
     setTool('wall')
     onToast('Scale set. Trace walls by clicking along the plan.', 'success')
+  }
+
+  /** Records a check of the scale against a second dimension, keeping the scale. */
+  const keepScaleAfterCheck = (expectedIn: number) => {
+    if (!calibration || !doc.scale) return
+    const measuredIn = pixelsToInches(distance(calibration.a, calibration.b), doc.scale)
+    commitDoc(setScale(doc, { ...doc.scale, check: { expectedIn, measuredIn } }))
+    setCalibration(null)
+    setCalibrateIntent('set')
+    setTool(doc.walls.length > 0 ? 'select' : 'wall')
   }
 
   // ----- Apply -----
@@ -549,15 +602,67 @@ export function PlanTakeoffWorkspace({
     else applyNow()
   }
 
+  // On small screens the canvas is a screen tall: bring it up under the page
+  // header as soon as a plan is opened, so tools, plan and summary all show.
+  useEffect(() => {
+    if (wide || planVersion === 0) return
+    const reduced =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    toolsRef.current?.scrollIntoView?.({ block: 'start', behavior: reduced ? 'auto' : 'smooth' })
+  }, [planVersion, wide])
+
   const hasPlan = planMeta !== null
   const calibrationPixels = calibration ? distance(calibration.a, calibration.b) : 0
+  const sheet = !wide
+  const bottomInset = sheet ? SHEET_PEEK_PX : 0
+  const selectedName =
+    selection?.kind === 'wall'
+      ? doc.walls.find((w) => w.id === selection.id)?.name
+      : selection?.kind === 'opening'
+        ? doc.openings.find((o) => o.id === selection.id)?.name
+        : undefined
+
+  const sidePanel = (
+    <TakeoffSidePanel
+      system={system}
+      doc={doc}
+      planMeta={planMeta}
+      wallRows={wallRows}
+      openingRows={openingRows}
+      totals={totals}
+      selection={selection}
+      preview={preview}
+      mode={mode}
+      applyLabel={
+        canApply ? describeApply(preview.summary, mode) : 'Trace walls to add them to the project'
+      }
+      canApply={canApply}
+      applied={applied}
+      estimateHref={`/projects/${projectId}/estimate`}
+      existingWallCount={project.walls.length}
+      onSelect={(next) => {
+        setSelection(next)
+        if (next && tool !== 'select') setTool('select')
+      }}
+      onCommit={commitDoc}
+      onStartCalibrate={() => {
+        setCalibrateIntent('set')
+        setSheetOpen(false)
+        setTool('calibrate')
+      }}
+      onStartCheck={startCheck}
+      onModeChange={setMode}
+      onApply={requestApply}
+    />
+  )
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
           <h2 className="text-xl font-bold tracking-tight text-zinc-900">Plan Takeoff</h2>
-          <p className="mt-1 max-w-2xl text-sm text-zinc-500">
+          <p className={cn('mt-1 max-w-2xl text-sm text-zinc-600', hasPlan && 'max-sm:hidden')}>
             Measure walls straight off a floor plan: set the scale, trace the walls, drop in
             doors and windows, then send them to the project.
           </p>
@@ -585,7 +690,7 @@ export function PlanTakeoffWorkspace({
           {planMeta?.kind === 'pdf' &&
             pdfPageCount === null &&
             (planMeta.pageCount ?? 1) > 1 && (
-              <span className="text-xs text-zinc-500">
+              <span className="text-sm text-zinc-600">
                 Page {planMeta.pageNumber ?? 1} of {planMeta.pageCount}. Re-open the PDF to
                 change page.
               </span>
@@ -593,6 +698,7 @@ export function PlanTakeoffWorkspace({
           <Button
             variant="secondary"
             size="sm"
+            className="max-xl:min-h-11"
             disabled={busy !== null}
             onClick={() => fileInputRef.current?.click()}
           >
@@ -602,6 +708,7 @@ export function PlanTakeoffWorkspace({
           <Button
             variant="secondary"
             size="sm"
+            className="max-xl:min-h-11"
             disabled={busy !== null}
             onClick={() => void loadSamplePlan()}
           >
@@ -648,15 +755,39 @@ export function PlanTakeoffWorkspace({
         </Alert>
       )}
       {planStatus === 'ready' && !planKept && (
-        <p className="text-xs text-zinc-500">
+        <p className="text-sm text-zinc-600">
           This plan image could not be kept in browser storage (it is too large, or storage is
           unavailable). Your tracing is saved, but after a refresh you will be asked to open the
           file again.
         </p>
       )}
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]">
-        <div className="min-w-0 space-y-3">
+      {phone && hasPlan && !phoneNoteDismissed && (
+        <Alert variant="info" title="Tracing on a phone" role="note" className="pr-12">
+          Touch and hold for the magnifier, slide to the corner, lift to place it. A tablet or
+          desktop is more precise for a whole plan; reviewing and editing traced walls works
+          fully here.
+          <button
+            type="button"
+            aria-label="Dismiss this note"
+            onClick={() => {
+              setPhoneNoteDismissed(true)
+              try {
+                localStorage.setItem(PHONE_NOTE_KEY, '1')
+              } catch {
+                // Not being able to remember the dismissal is harmless.
+              }
+            }}
+            className="absolute right-1 top-1 flex h-11 w-11 cursor-pointer items-center justify-center rounded-full text-blue-900 hover:bg-blue-100 focus-visible:outline-2 focus-visible:outline-blue-700"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </Alert>
+      )}
+
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_22rem]">
+        {/* The plan stays in view while the longer side panel scrolls past it. */}
+        <div ref={toolsRef} className="min-w-0 scroll-mt-16 space-y-3 xl:sticky xl:top-16 xl:self-start">
           {hasPlan && (
             <TakeoffToolbar
               tool={tool}
@@ -679,7 +810,8 @@ export function PlanTakeoffWorkspace({
           )}
 
           <div
-            className="relative h-[68vh] min-h-[440px]"
+            data-testid="plan-canvas-frame"
+            className="relative h-[calc(100dvh-13rem)] min-h-[26rem] overflow-hidden rounded-xl xl:h-[68vh] xl:min-h-[440px]"
             onDragOver={(event) => {
               event.preventDefault()
               setDragActive(true)
@@ -707,6 +839,9 @@ export function PlanTakeoffWorkspace({
                 openingIssues={openingIssues}
                 openingDefaults={OPENING_DEFAULTS}
                 disabled={modalOpen}
+                calibrateIntent={calibrateIntent}
+                coarse={coarse}
+                bottomInset={bottomInset}
                 onSelect={setSelection}
                 onCommit={commitDoc}
                 onCalibrate={(a, b) => setCalibration({ a, b })}
@@ -721,10 +856,13 @@ export function PlanTakeoffWorkspace({
               />
             )}
 
-            {planMeta && !doc.scale && (
-              <div className="absolute bottom-3 left-3 max-w-sm rounded-xl border border-amber-200 bg-amber-50/95 p-3.5 shadow-sm">
-                <p className="text-sm font-semibold text-amber-900">Scale not set</p>
-                <p className="mt-0.5 text-xs leading-relaxed text-amber-900/90">
+            {planMeta && !doc.scale && (wide || tool !== 'calibrate') && (
+              <div
+                className="absolute left-2 right-2 rounded-xl border border-amber-200 bg-amber-50/95 p-3.5 shadow-sm sm:left-3 sm:right-auto sm:max-w-sm"
+                style={{ bottom: bottomInset + 12 }}
+              >
+                <p className="text-sm font-semibold text-amber-950">Scale not set</p>
+                <p className="mt-0.5 text-sm leading-relaxed text-amber-950">
                   Nothing can be measured yet. Click both ends of a dimension you know
                   {planMeta.kind === 'sample'
                     ? ` (for example the ${samplePlanReferenceLabel(system)} overall width along the top)`
@@ -732,11 +870,47 @@ export function PlanTakeoffWorkspace({
                   , then type its real length.
                 </p>
                 {tool !== 'calibrate' && (
-                  <Button size="sm" className="mt-2.5" onClick={() => setTool('calibrate')}>
+                  <Button
+                    size="sm"
+                    className="mt-2.5 max-xl:min-h-11"
+                    onClick={() => {
+                      setCalibrateIntent('set')
+                      setTool('calibrate')
+                    }}
+                  >
                     <Scaling className="h-4 w-4" />
                     Calibrate scale
                   </Button>
                 )}
+              </div>
+            )}
+
+            {planMeta && doc.scale && checkPrompt && !doc.scale.check && (
+              <div
+                role="status"
+                data-testid="scale-check-prompt"
+                className="absolute left-2 right-2 rounded-xl border border-zinc-200 bg-white/95 p-3.5 shadow-md sm:left-3 sm:right-auto sm:max-w-sm"
+                style={{ bottom: bottomInset + 12 }}
+              >
+                <p className="text-sm font-semibold text-zinc-900">Check a second dimension</p>
+                <p className="mt-0.5 text-sm leading-relaxed text-zinc-700">
+                  One more known dimension, ideally running the other way, confirms the scale
+                  and shows up a stretched scan before you trace anything.
+                </p>
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  <Button size="sm" className="max-xl:min-h-11" onClick={startCheck}>
+                    <Ruler className="h-4 w-4" />
+                    Check now
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="max-xl:min-h-11"
+                    onClick={() => setCheckPrompt(false)}
+                  >
+                    Not now
+                  </Button>
+                </div>
               </div>
             )}
 
@@ -754,52 +928,53 @@ export function PlanTakeoffWorkspace({
                 {busy ?? 'Restoring your plan…'}
               </div>
             )}
+
+            {sheet && (
+              <TakeoffSheet
+                open={sheetOpen}
+                onOpenChange={setSheetOpen}
+                summary={
+                  selectedName
+                    ? `${selectedName} selected`
+                    : doc.walls.length > 0
+                      ? `${plural(doc.walls.length, 'wall')} · ${doc.scale ? formatRealLength(totals.wallLengthIn, system) : 'no scale'}`
+                      : 'Scale, walls and apply'
+                }
+                status={doc.scale ? undefined : 'Scale not set'}
+              >
+                {sidePanel}
+              </TakeoffSheet>
+            )}
           </div>
 
-          <p className="text-xs leading-relaxed text-zinc-500">
-            Scroll or pinch to zoom, hold Space and drag (or use the middle mouse button or two
-            fingers) to pan. Lengths are only as accurate as the scale calibration and the
-            drawing itself; scanned plans can be distorted, so check key dimensions with the
-            measuring tape.
+          <p className="text-sm leading-relaxed text-zinc-600">
+            {coarse
+              ? 'Pinch to zoom and drag with two fingers to move the plan. '
+              : 'Scroll to zoom; hold Space and drag, or use the middle mouse button, to pan. '}
+            Lengths are only as accurate as the scale calibration and the drawing itself;
+            scanned plans can be distorted, so check key dimensions with the measuring tape.
           </p>
         </div>
 
-        <TakeoffSidePanel
-          system={system}
-          doc={doc}
-          planMeta={planMeta}
-          wallRows={wallRows}
-          openingRows={openingRows}
-          totals={totals}
-          selection={selection}
-          preview={preview}
-          mode={mode}
-          applyLabel={
-            canApply ? describeApply(preview.summary, mode) : 'Trace walls to add them to the project'
-          }
-          canApply={canApply}
-          applied={applied}
-          estimateHref={`/projects/${projectId}/estimate`}
-          existingWallCount={project.walls.length}
-          onSelect={(next) => {
-            setSelection(next)
-            if (next && tool !== 'select') setTool('select')
-          }}
-          onCommit={commitDoc}
-          onStartCalibrate={() => setTool('calibrate')}
-          onModeChange={setMode}
-          onApply={requestApply}
-        />
+        {!sheet && sidePanel}
       </div>
 
       {calibration && (
         <CalibrateModal
+          mode={calibrateIntent}
+          onKeepScale={keepScaleAfterCheck}
           pixels={calibrationPixels}
           system={system}
           currentInches={doc.scale ? pixelsToInches(calibrationPixels, doc.scale) : null}
           tracedWallCount={doc.walls.length}
           onConfirm={confirmCalibration}
-          onClose={() => setCalibration(null)}
+          onClose={() => {
+            setCalibration(null)
+            if (calibrateIntent === 'check') {
+              setCalibrateIntent('set')
+              setTool(doc.walls.length > 0 ? 'select' : 'wall')
+            }
+          }}
         />
       )}
 
@@ -837,7 +1012,7 @@ export function PlanTakeoffWorkspace({
           </>
         }
       >
-        <p className="text-sm leading-relaxed text-zinc-600">
+        <p className="text-sm leading-relaxed text-zinc-700">
           You have {plural(doc.walls.length, 'traced wall')} and{' '}
           {plural(doc.openings.length, 'opening')}. Keep them on top of the new plan (the scale
           is kept too, so re-calibrate if this plan is drawn at a different scale), or start
@@ -870,7 +1045,7 @@ export function PlanTakeoffWorkspace({
             heading={`${plural(preview.summary.openingsRemoved.length, 'opening')} will be removed`}
             names={preview.summary.openingsRemoved.map((o) => o.name)}
           />
-          <p className="text-xs text-zinc-500">
+          <p className="text-sm text-zinc-600">
             They are replaced by {plural(convertedWalls, 'traced wall')} and{' '}
             {plural(
               preview.summary.openingsAdded + preview.summary.openingsUpdated,

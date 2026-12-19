@@ -220,7 +220,8 @@ describe('edge cases', () => {
       ...demoProject,
       measurementSystem: 'metric',
       walls: demoProject.walls.map((wall) => ({ ...wall, length: 9, height: 2.7 })),
-      openings: demoProject.openings.map((opening) => ({ ...opening, width: 0.9, height: 1.2 })),
+      // Openings are entered in millimetres on a metric project.
+      openings: demoProject.openings.map((opening) => ({ ...opening, width: 900, height: 1200 })),
     }
     const settings = defaultCutListSettings(metric)
     const lengthsMm = settings.stock[firstSize].map((row) => Math.round(row.lengthIn * 25.4))

@@ -1,240 +1,222 @@
-import { useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { ArrowRight, Calculator, Sparkles } from 'lucide-react'
+import { ArrowRight } from 'lucide-react'
 import { useProjectContext } from '../context/ProjectContext'
 import { useToast } from '../context/ToastContext'
+import { Alert } from '../components/ui/Alert'
 import { Button } from '../components/ui/Button'
+import { Card } from '../components/ui/Card'
 import { Input } from '../components/ui/Input'
-import { Select } from '../components/ui/Select'
-import {
-  DEFAULT_FRAMING_SETTINGS,
-  PROJECT_TYPES,
-  STUD_SPACING_OPTIONS,
-  WALL_THICKNESS_OPTIONS,
-  WASTE_OPTIONS,
-} from '../data/constants'
-import type { CreateProjectInput, FramingSettings } from '../types/project'
-import type { PropertyConfig, PropertyTypeId } from '../types/propertyType'
+import { PageHeader } from '../components/ui/PageHeader'
+import { FramingSettingsFields } from '../components/settings/FramingSettingsFields'
 import { PropertyTypeSelector } from '../components/property/PropertyTypeSelector'
+import { DEFAULT_FRAMING_SETTINGS } from '../data/constants'
 import { getPropertyTypeConfig } from '../data/propertyTypes'
+import { cn } from '../lib/cn'
+import type { FramingSettings, MeasurementSystem } from '../types/project'
+import type { PropertyTypeId } from '../types/propertyType'
+
+const MAX_NAME_LENGTH = 80
+const MAX_NOTES_LENGTH = 2000
+
+const UNIT_OPTIONS: { value: MeasurementSystem; label: string; detail: string }[] = [
+  { value: 'imperial', label: 'Imperial', detail: 'Feet and inches' },
+  { value: 'metric', label: 'Metric', detail: 'Metres and millimetres' },
+]
+
+function settingsFor(type: PropertyTypeId, previous: FramingSettings): FramingSettings {
+  const config = getPropertyTypeConfig(type)
+  return {
+    ...previous,
+    wallThickness: config.defaultWallThickness,
+    studSpacing: config.defaultStudSpacing,
+    topPlate: config.defaultTopPlate,
+  }
+}
 
 export function NewProjectPage() {
   const { addProject } = useProjectContext()
   const { showToast } = useToast()
   const navigate = useNavigate()
+  const notesId = useId()
+  const unitsLabelId = useId()
+  const nameRef = useRef<HTMLInputElement>(null)
 
   const [name, setName] = useState('')
-  const [projectType, setProjectType] = useState<CreateProjectInput['projectType']>('residential')
-  const [propertyConfig, setPropertyConfig] = useState<PropertyConfig | undefined>()
-  const [measurementSystem, setMeasurementSystem] = useState<CreateProjectInput['measurementSystem']>('imperial')
+  const [nameError, setNameError] = useState<string>()
+  const [projectType, setProjectType] = useState<PropertyTypeId>('residential')
+  const [measurementSystem, setMeasurementSystem] = useState<MeasurementSystem>('imperial')
   const [notes, setNotes] = useState('')
-  const [settings, setSettings] = useState<FramingSettings>({ ...DEFAULT_FRAMING_SETTINGS })
-  const [errors, setErrors] = useState<Record<string, string>>({})
+  const [settings, setSettings] = useState<FramingSettings>(() =>
+    settingsFor('residential', { ...DEFAULT_FRAMING_SETTINGS }),
+  )
+  const [settingsInvalid, setSettingsInvalid] = useState(false)
+  const [submitError, setSubmitError] = useState<string>()
 
-  const handleSelectPropertyType = (typeId: PropertyTypeId) => {
-    setProjectType(typeId)
-    const config = getPropertyTypeConfig(typeId)
+  const handleSelectType = (type: PropertyTypeId) => {
+    setProjectType(type)
+    setSettings((previous) => settingsFor(type, previous))
+  }
 
-    // Apply smart framing defaults
-    setSettings((prev) => ({
-      ...prev,
-      wallThickness: config.defaultWallThickness,
-      studSpacing: config.defaultStudSpacing,
-      topPlate: config.defaultTopPlate,
-    }))
-
-    // Suggest friendly default name if empty or generic
-    if (!name || name === 'New Framing Project' || name.endsWith('Framing Project')) {
-      setName(`${config.name} Framing Project`)
+  const handleSubmit = (event: React.FormEvent) => {
+    event.preventDefault()
+    setSubmitError(undefined)
+    const trimmed = name.trim()
+    const error =
+      trimmed === ''
+        ? 'Give the project a name, like "Smith residence".'
+        : trimmed.length > MAX_NAME_LENGTH
+          ? `Keep the name under ${MAX_NAME_LENGTH} characters.`
+          : undefined
+    setNameError(error)
+    if (error) {
+      nameRef.current?.focus()
+      return
+    }
+    if (settingsInvalid) {
+      setSubmitError('Fix the highlighted framing option before creating the project.')
+      return
+    }
+    try {
+      const project = addProject({
+        name: trimmed,
+        projectType,
+        measurementSystem,
+        settings,
+        notes: notes.trim(),
+      })
+      showToast(`Created "${project.name}". Add its walls next.`, 'success')
+      navigate(`/projects/${project.id}/walls`)
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error
+          ? err.message
+          : 'The project could not be saved on this device. Free up some browser storage and try again.',
+      )
     }
   }
 
-  const validate = () => {
-    const errs: Record<string, string> = {}
-    if (!name.trim()) errs.name = 'Project name is required.'
-    setErrors(errs)
-    return Object.keys(errs).length === 0
-  }
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!validate()) return
-    const project = addProject({
-      name: name.trim(),
-      projectType,
-      propertyConfig,
-      measurementSystem,
-      settings,
-      notes,
-    })
-    showToast(`Project "${project.name}" created!`, 'success')
-    navigate(`/projects/${project.id}/walls`)
-  }
-
   return (
-    <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
-      <div className="mb-6">
-        <div className="flex items-center gap-3 mb-2">
-          <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-brand-100">
-            <Calculator className="h-5 w-5 text-brand-700" />
-          </div>
-          <h1 className="text-2xl font-bold text-zinc-900">New Project</h1>
-        </div>
-        <p className="text-zinc-500">Configure your property type and framing parameters for precise material takeoffs.</p>
-      </div>
+    <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 sm:py-8">
+      <PageHeader
+        title="New project"
+        description={
+          <>
+            Name the project and choose its units and framing. You add walls and openings next.
+            Prefer to be walked through it?{' '}
+            <Link to="/calculator" className="font-semibold text-brand-800 underline underline-offset-4">
+              Use the quick calculator
+            </Link>
+            .
+          </>
+        }
+      />
 
-      {/* Guided Wizard Callout */}
-      <div className="mb-6 rounded-xl border border-brand-200 bg-gradient-to-r from-brand-50 to-amber-50/50 p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-1.5 text-xs font-bold text-brand-800 uppercase tracking-wider">
-            <Sparkles className="h-3.5 w-3.5 text-brand-600" />
-            Prefer a step-by-step experience?
-          </div>
-          <p className="text-xs text-brand-700 mt-1">
-            Try our 7-step wizard with wall drawings, rough opening previews, and instant bill of materials.
-          </p>
-        </div>
-        <Link to="/calculator" className="shrink-0">
-          <Button size="sm">
-            Launch Wizard <ArrowRight className="h-4 w-4" />
-          </Button>
-        </Link>
-      </div>
-
-      {/* STEP 1: PROPERTY TYPE SELECTION */}
-      <div className="mb-8">
-        <PropertyTypeSelector
-          selectedType={(projectType as PropertyTypeId) || 'residential'}
-          onSelectType={handleSelectPropertyType}
-          propertyConfig={propertyConfig}
-          onChangeConfig={setPropertyConfig}
-        />
-      </div>
-
-      <form onSubmit={handleSubmit} className="space-y-6">
-        {/* Basic Info */}
-        <div className="rounded-xl border border-zinc-200 bg-white p-6 space-y-4 shadow-sm">
-          <h2 className="text-base font-semibold text-zinc-900">Project Details</h2>
-          <Input
-            id="project-name"
-            label="Project Name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            error={errors.name}
-            placeholder="e.g. Smith Residence – Framing Takeoff"
-            required
-          />
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Select
-              id="project-type"
-              label="Property Classification"
-              value={projectType}
+      <form onSubmit={handleSubmit} noValidate className="mt-6 space-y-6">
+        <Card title="Project details">
+          <div className="space-y-5">
+            <Input
+              ref={nameRef}
+              label="Project name"
+              name="project-name"
+              autoComplete="off"
+              enterKeyHint="next"
+              maxLength={MAX_NAME_LENGTH + 20}
+              value={name}
               onChange={(e) => {
-                const val = e.target.value as CreateProjectInput['projectType']
-                setProjectType(val)
-                if (['residential', 'multi-family', 'commercial', 'garage-adu', 'addition-remodel'].includes(val)) {
-                  handleSelectPropertyType(val as PropertyTypeId)
-                }
+                setName(e.target.value)
+                if (nameError) setNameError(undefined)
               }}
-              options={PROJECT_TYPES.map((t) => ({ value: t.value, label: t.label }))}
+              error={nameError}
+              placeholder="Smith residence"
+              required
             />
-            <Select
-              id="measurement-system"
-              label="Measurement System"
-              value={measurementSystem}
-              onChange={(e) => setMeasurementSystem(e.target.value as CreateProjectInput['measurementSystem'])}
-              options={[
-                { value: 'imperial', label: 'Imperial (ft / in)' },
-                { value: 'metric', label: 'Metric (m / mm)' },
-              ]}
-            />
-          </div>
-          <div>
-            <label htmlFor="notes" className="block text-sm font-medium text-zinc-700 mb-1">Notes (optional)</label>
-            <textarea
-              id="notes"
-              rows={3}
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Address, client name, special instructions..."
-              className="w-full rounded-md border border-zinc-200 px-3 py-2 text-sm focus:border-brand-500 focus:ring-brand-500 focus:outline-none"
-            />
-          </div>
-        </div>
 
-        {/* Framing Settings */}
-        <div className="rounded-lg border border-zinc-200 bg-white p-6 space-y-4">
-          <h2 className="text-base font-semibold text-zinc-900">Framing Settings</h2>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Select
-              id="stud-spacing"
-              label="Stud Spacing"
-              value={settings.studSpacing}
-              onChange={(e) => setSettings({ ...settings, studSpacing: e.target.value as FramingSettings['studSpacing'] })}
-              options={STUD_SPACING_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
-            />
-            <Select
-              id="wall-thickness"
-              label="Wall Thickness"
-              value={settings.wallThickness}
-              onChange={(e) => setSettings({ ...settings, wallThickness: e.target.value as FramingSettings['wallThickness'] })}
-              options={WALL_THICKNESS_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
-            />
-            <Select
-              id="top-plate"
-              label="Top Plate"
-              value={settings.topPlate}
-              onChange={(e) => setSettings({ ...settings, topPlate: e.target.value as FramingSettings['topPlate'] })}
-              options={[
-                { value: 'single', label: 'Single Top Plate' },
-                { value: 'double', label: 'Double Top Plate' },
-              ]}
-            />
-            <Select
-              id="waste-percent"
-              label="Waste Allowance"
-              value={String(settings.wastePercent)}
-              onChange={(e) => setSettings({ ...settings, wastePercent: Number(e.target.value) })}
-              options={WASTE_OPTIONS.map((o) => ({ value: String(o.value), label: o.label }))}
-            />
-          </div>
-          <div className="space-y-3 pt-2">
-            <div className="flex items-center gap-3">
-              <input
-                id="include-sheathing"
-                type="checkbox"
-                checked={settings.includeSheathing}
-                onChange={(e) => setSettings({ ...settings, includeSheathing: e.target.checked })}
-                className="h-4 w-4 rounded border-zinc-300 text-brand-600 focus:ring-brand-500"
-              />
-              <label htmlFor="include-sheathing" className="text-sm font-medium text-zinc-900">
-                Include wall sheathing in estimate (4×8 sheets)
-              </label>
+            <div>
+              <p id={unitsLabelId} className="text-sm font-medium text-zinc-800">
+                Units
+              </p>
+              <div role="radiogroup" aria-labelledby={unitsLabelId} className="mt-1.5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {UNIT_OPTIONS.map((option) => {
+                  const checked = measurementSystem === option.value
+                  return (
+                    <label
+                      key={option.value}
+                      className={cn(
+                        'flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border bg-white px-3.5 py-2.5',
+                        'has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-brand-600',
+                        checked ? 'border-zinc-900 ring-1 ring-zinc-900' : 'border-zinc-300 hover:border-zinc-400',
+                      )}
+                    >
+                      <input
+                        type="radio"
+                        name="measurement-system"
+                        value={option.value}
+                        checked={checked}
+                        onChange={() => setMeasurementSystem(option.value)}
+                        className="h-4 w-4 shrink-0 accent-zinc-900"
+                      />
+                      <span>
+                        <span className="block text-sm font-semibold text-zinc-900">{option.label}</span>
+                        <span className="block text-sm text-zinc-600">{option.detail}</span>
+                      </span>
+                    </label>
+                  )
+                })}
+              </div>
+              <p className="mt-1.5 text-sm text-zinc-600">
+                Units cannot be changed after the project is created.
+              </p>
             </div>
 
-            {settings.includeSheathing && (
-              <div className="ml-7 max-w-xs">
-                <Select
-                  id="sheathing-type"
-                  label="Sheathing Material"
-                  value={settings.sheathingType}
-                  onChange={(e) => setSettings({ ...settings, sheathingType: e.target.value as FramingSettings['sheathingType'] })}
-                  options={[
-                    { value: 'osb', label: 'OSB Sheathing' },
-                    { value: 'plywood', label: 'Plywood Sheathing' },
-                  ]}
-                />
-              </div>
-            )}
+            <div>
+              <label htmlFor={notesId} className="block text-sm font-medium text-zinc-800">
+                Notes (optional)
+              </label>
+              <textarea
+                id={notesId}
+                name="project-notes"
+                rows={3}
+                maxLength={MAX_NOTES_LENGTH}
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="Site address, client, anything worth remembering"
+                className="mt-1.5 block w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-base text-zinc-900 placeholder:text-zinc-500 sm:text-sm"
+              />
+            </div>
           </div>
-        </div>
+        </Card>
 
-        <div className="flex gap-3 justify-end">
-          <Button type="button" variant="secondary" onClick={() => navigate(-1)}>
+        <Card>
+          <PropertyTypeSelector
+            selectedType={projectType}
+            onSelectType={handleSelectType}
+            measurementSystem={measurementSystem}
+          />
+        </Card>
+
+        <Card title="Framing" description="Sensible defaults are filled in. Everything here can be changed later in the project's Settings.">
+          <FramingSettingsFields
+            compact
+            settings={settings}
+            onChange={setSettings}
+            measurementSystem={measurementSystem}
+            onInvalidChange={setSettingsInvalid}
+          />
+        </Card>
+
+        {submitError && <Alert variant="destructive">{submitError}</Alert>}
+
+        <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+          <Link
+            to="/projects"
+            className="inline-flex min-h-11 items-center justify-center rounded-lg border border-zinc-300 bg-white px-4 text-sm font-semibold text-zinc-900 hover:bg-zinc-50 sm:min-h-10"
+          >
             Cancel
-          </Button>
+          </Link>
           <Button type="submit">
-            Create Project <ArrowRight className="h-4 w-4" />
+            Create project
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </Button>
         </div>
       </form>

@@ -95,14 +95,13 @@ export function ProjectOverviewPage() {
             <Dropdown
               align="right"
               trigger={
-                <span className={cn(secondaryLink, 'px-3')}>
+                <button type="button" className={cn(secondaryLink, 'cursor-pointer px-3')}>
                   <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
                   <span className="sr-only sm:not-sr-only">Project actions</span>
-                </span>
+                </button>
               }
               items={[
                 {
-                  id: 'duplicate',
                   label: 'Duplicate project',
                   icon: <Copy className="h-4 w-4" aria-hidden="true" />,
                   onClick: () => {
@@ -111,10 +110,9 @@ export function ProjectOverviewPage() {
                   },
                 },
                 {
-                  id: 'delete',
                   label: 'Delete project…',
                   icon: <Trash2 className="h-4 w-4" aria-hidden="true" />,
-                  destructive: true,
+                  danger: true,
                   onClick: () => requestDelete(activeProject),
                 },
               ]}

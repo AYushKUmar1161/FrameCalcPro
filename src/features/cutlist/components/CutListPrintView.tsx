@@ -115,7 +115,7 @@ export function CutListPrintView({ project, plan, settings, mode }: CutListPrint
           {formatCutLength(settings.kerfIn, system)} · end trim {formatCutLength(settings.trimIn, system)}
         </p>
         <p style={{ fontSize: '10pt', fontWeight: 700, marginTop: 4 }}>
-          {totals.boards} boards to buy · {formatRunLength(totals.purchasedIn, system)} ·{' '}
+          {totals.boards} {totals.boards === 1 ? 'board' : 'boards'} to buy · {formatRunLength(totals.purchasedIn, system)} ·{' '}
           {formatCurrency(totals.cost)} · {formatPercent(totals.wastePercent)} waste
           {totals.inventoryBoards > 0 ? ` · plus ${totals.inventoryBoards} offcuts on hand` : ''}
         </p>
@@ -171,7 +171,7 @@ export function CutListPrintView({ project, plan, settings, mode }: CutListPrint
           <section key={size.size} className="cutlist-print-page" data-print-size={size.label}>
             <h2 style={{ fontSize: '14pt', fontWeight: 800 }}>{size.label} cutting diagrams</h2>
             <p style={{ fontSize: '9pt', marginBottom: 10 }}>
-              {sizeTotals.boards} boards to buy · {formatRunLength(sizeTotals.purchasedIn, system)} ·{' '}
+              {sizeTotals.boards} {sizeTotals.boards === 1 ? 'board' : 'boards'} to buy · {formatRunLength(sizeTotals.purchasedIn, system)} ·{' '}
               {formatPercent(sizeTotals.wastePercent)} waste
               {sizeTotals.inventoryBoards > 0 ? ` · ${sizeTotals.inventoryBoards} offcuts on hand used` : ''}. Heavy
               vertical lines are saw cuts (kerf not to scale); hatching is offcut. Longest cut first from

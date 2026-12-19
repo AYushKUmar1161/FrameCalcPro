@@ -101,4 +101,3 @@ export function Modal({
   )
 }
 
-export const Dialog = Modal

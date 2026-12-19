@@ -17,8 +17,28 @@ export interface StudBreakdown {
   windowJackStuds: number
   crippleStuds: number
   additionalStuds?: number
+  /** Every stud, jack and cripple to cut. */
   totalRequired: number
+  /** Studs to buy: less than `totalRequired`, because several cripples come from one stud. */
+  toBuy: number
   totalWithWaste: number
+  /** What to buy, grouped by board length, largest group first. */
+  stock: StudStock[]
+}
+
+export interface StudStock {
+  stockLengthFt: number
+  boardsRequired: number
+  boardsWithWaste: number
+}
+
+/** Flat sills under windows, in the wall's own lumber size. */
+export interface SillBreakdown {
+  pieces: number
+  linearFeet: number
+  stockLengthFt: number
+  boardsRequired: number
+  boardsWithWaste: number
 }
 
 /**
@@ -44,7 +64,9 @@ export interface HeaderBreakdown {
   quantity: number
   linearFeet: number
   linearFeetWithWaste: number
-  /** 8 ft boards needed for this header size, before and after waste. */
+  /** Board length the headers are cut from. */
+  stockLengthFt: number
+  /** Boards of that length needed for this header size, before and after waste. */
   boardsRequired: number
   boardsWithWaste: number
   unitCost: number
@@ -143,6 +165,7 @@ export interface FramingEstimate {
   openingDetails: OpeningFramingDetail[]
   sheathing: SheathingBreakdown | null
   blocking: BlockingBreakdown
+  sills: SillBreakdown
   fasteners: FastenerBreakdown
   materialLines: MaterialLine[]
   geometry: GeometryTotals

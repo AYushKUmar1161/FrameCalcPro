@@ -11,15 +11,12 @@
  *   - corner studs   1 / 2 / 3 per wall (2-stud / california / 3-stud) when the
  *                    project has two or more walls
  *   - king, jack     2 + 2 per opening (x quantity)
- *   - cripples       ceil(opening width / spacing) - 1 per WINDOW, only when the
- *                    wall is more than one stud spacing taller than the window
+ *   - cripples, sill from `computeOpeningGeometry`, shared with the estimator
  *   - additional     settings.additionalStuds, project-wide
  *   - plates         wall length per course (1 bottom + 1 or 2 top)
  *   - headers        HEADER_LUMBER_PIECES pieces of (opening width + allowance)
  *
- * GEOMETRY ASSUMPTIONS (the estimator only counts pieces, it does not place
- * them, so the lengths below are this module's; they are surfaced in the UI via
- * `CUT_LIST_ASSUMPTIONS`):
+ * GEOMETRY ASSUMPTIONS (surfaced in the UI via `CUT_LIST_ASSUMPTIONS`):
  *
  *   1. Plates are 1.5 in thick. Stud length = wall height - 1.5 in bottom plate
  *      - 1.5 in per top plate course.
@@ -41,20 +38,8 @@
  *      (ceil(wall length / spacing) bays). The estimator's 1.15 multiplier for
  *      staggered blocking is applied to the bay count.
  *
- * WHERE EXACT GEOMETRY AND THE ESTIMATOR DISAGREE, THE ESTIMATOR'S COUNTS WIN:
- *
- *   - The estimator treats every window as starting at the floor, so it counts
- *     one row of cripples per window and none for doors. Those counted cripples
- *     are emitted as the row ABOVE the header. A real wall also needs cripples
- *     under the sill, cripples over door headers, and the sill itself; none of
- *     those are in the estimate. They are emitted with `inEstimate: false`
- *     (and can be switched off with `includeUncounted: false`) so they never
- *     distort the reconciliation against `studBreakdown.totalRequired`.
- *   - The estimator bills blocking as wall length in linear feet; real blocks
- *     are 1.5 in shorter per bay, so cut-list blocking footage is slightly less.
- *   - A counted cripple whose geometric length is under MIN_CRIPPLE_LENGTH_IN
- *     (header tight to the plate) cannot be cut; it is skipped and reported in
- *     `notes`, which makes the reconciliation show the difference honestly.
+ * The estimator bills blocking as wall length in linear feet; real blocks are 1.5 in
+ * shorter per bay, so cut-list blocking footage is slightly less.
  */
 import {
   END_STUDS_PER_WALL,
@@ -62,9 +47,17 @@ import {
   HEADER_ROUGH_OPENING_ALLOWANCE_IN,
 } from '../../../data/constants'
 import type { FramingEstimate } from '../../../types/estimate'
-import type { FramingSettings, HeaderSize, Opening, Project, Wall } from '../../../types/project'
+import type { FramingSettings, Opening, Project, Wall } from '../../../types/project'
 import { safeNumber } from '../../../utils/calculations'
-import { inchesToDisplayLength, lengthToInches, smallLengthToInches } from '../../../utils/units'
+import { inchesToDisplayLength, lengthToInches } from '../../../utils/units'
+import {
+  STANDARD_HEAD_HEIGHT_IN,
+  STUD_THICKNESS_IN,
+  computeOpeningGeometry,
+  getStudLengthIn,
+  getTopPlateCourses,
+  openingQuantity,
+} from '../../../services/openingFraming'
 
 export type LumberSize = '2x4' | '2x6' | '2x8' | '2x10' | '2x12' | 'lvl' | 'custom'
 
@@ -95,8 +88,6 @@ export interface CutPiece {
   wallName: string
   /** Opening this piece frames, when it frames one. */
   openingName?: string
-  /** false for pieces the estimator does not count (sills, extra cripples). */
-  inEstimate: boolean
 }
 
 export interface DerivePiecesOptions {
@@ -105,8 +96,6 @@ export interface DerivePiecesOptions {
    * end trim). Longer plate runs are split into spliceable segments.
    */
   maxPlateLengthIn?: number
-  /** Include sills and the cripples the estimator does not count. Default true. */
-  includeUncounted?: boolean
 }
 
 export interface DerivedPieces {
@@ -115,25 +104,10 @@ export interface DerivedPieces {
   notes: string[]
 }
 
-export const PLATE_THICKNESS_IN = 1.5
-export const STUD_THICKNESS_IN = 1.5
-/** 6'-8" door + the estimator's rough-opening allowance, from the subfloor. */
-export const STANDARD_HEAD_HEIGHT_IN = 80 + HEADER_ROUGH_OPENING_ALLOWANCE_IN
-/** Cripples shorter than this are not worth cutting and are skipped. */
-export const MIN_CRIPPLE_LENGTH_IN = 1
 /** Shortest plate segment a split is allowed to leave (4 ft splice rule). */
 export const MIN_PLATE_SEGMENT_IN = 48
 export const DEFAULT_MAX_PLATE_LENGTH_IN = 192
 export const PROJECT_WIDE_WALL_NAME = 'Project-wide'
-
-export const HEADER_DEPTH_IN: Record<HeaderSize, number> = {
-  '2x4': 3.5,
-  '2x6': 5.5,
-  '2x8': 7.25,
-  '2x10': 9.25,
-  '2x12': 11.25,
-  lvl: 11.875,
-}
 
 export const LUMBER_SIZE_ORDER: LumberSize[] = ['2x4', '2x6', 'custom', '2x8', '2x10', '2x12', 'lvl']
 
@@ -189,16 +163,16 @@ export const CUT_LIST_ASSUMPTIONS: string[] = [
   `Door headers sit on the rough opening; window headers sit at the standard ${STANDARD_HEAD_HEIGHT_IN} in head height (6'-8" door + allowance), and never above the top plates.`,
   'Header depth is the actual depth of the nominal size (2x6 5.5 in, 2x8 7.25 in, 2x10 9.25 in, 2x12 11.25 in); LVL is assumed 11-7/8 in.',
   `Headers are ${HEADER_LUMBER_PIECES} pieces of opening width + ${HEADER_ROUGH_OPENING_ALLOWANCE_IN} in (1.5 in bearing on each jack); jacks run from the bottom plate to the header.`,
-  'Stud, king, jack and cripple counts follow the estimator. It counts one cripple row per window; that row is cut as the cripples above the header.',
-  'Window sills, cripples under sills and cripples over door headers are not in the estimate. They are listed as extra pieces and can be switched off.',
+  'Stud, king, jack, cripple and sill counts are the same ones the estimate uses.',
   'Blocking is one piece of (stud spacing - 1.5 in) per stud bay; staggered blocking adds the estimator\'s 15%.',
   `Plate runs longer than the longest stock are split into segments of at least ${MIN_PLATE_SEGMENT_IN} in, on the stud layout, for splicing.`,
 ]
 
 export function getStudSpacingIn(settings: FramingSettings): number {
   // Mirrors getStudSpacingInches in the estimator.
-  if (settings.studSpacing === 'custom') return safeNumber(settings.customStudSpacing, 16)
-  return Number(settings.studSpacing)
+  const spacing =
+    settings.studSpacing === 'custom' ? safeNumber(settings.customStudSpacing, 16) : Number(settings.studSpacing)
+  return spacing > 0 ? spacing : 16
 }
 
 /** Lumber size used for studs, plates, sills and blocking. */
@@ -214,14 +188,6 @@ export function getLumberSizeLabel(size: LumberSize, settings?: FramingSettings)
     return settings ? `Custom (${settings.customWallThickness}")` : 'Custom'
   }
   return size
-}
-
-export function getTopPlateCourses(settings: FramingSettings): number {
-  return settings.topPlate === 'double' ? 2 : 1
-}
-
-export function getStudLengthIn(wallHeightIn: number, settings: FramingSettings): number {
-  return wallHeightIn - PLATE_THICKNESS_IN * (1 + getTopPlateCourses(settings))
 }
 
 /**
@@ -250,65 +216,9 @@ export function splitPlateRun(lengthIn: number, maxLengthIn: number, spacingIn: 
   return segments
 }
 
-interface OpeningGeometry {
-  headerLengthIn: number
-  jackLengthIn: number
-  crippleAboveLengthIn: number
-  /** 0 when there is no sill (doors) or no room under it. */
-  crippleBelowLengthIn: number
-  sillLengthIn: number
-  /** Estimator's cripple count for one unit of this opening (windows only). */
-  countedCripples: number
-  /** Geometric cripple positions across the opening width. */
-  crippleSlots: number
-}
-
-function computeOpeningGeometry(
-  opening: Opening,
-  wall: Wall,
-  project: Project,
-  spacingIn: number,
-): OpeningGeometry {
-  const system = project.measurementSystem
-  const widthIn = smallLengthToInches(opening.width, system)
-  const heightIn = smallLengthToInches(opening.height, system)
-  const wallHeightIn = lengthToInches(wall.height, system)
-  const plateUndersideIn = wallHeightIn - PLATE_THICKNESS_IN * getTopPlateCourses(project.settings)
-  const headerDepthIn = HEADER_DEPTH_IN[opening.headerSize]
-  const roughHeightIn = heightIn + HEADER_ROUGH_OPENING_ALLOWANCE_IN
-
-  let headBottomIn =
-    opening.type === 'door'
-      ? roughHeightIn
-      : Math.max(STANDARD_HEAD_HEIGHT_IN, roughHeightIn + 2 * PLATE_THICKNESS_IN)
-  // Never above the top plates.
-  headBottomIn = Math.min(headBottomIn, plateUndersideIn - headerDepthIn)
-
-  const slots = spacingIn > 0 ? Math.max(0, Math.ceil(widthIn / spacingIn) - 1) : 0
-  // Same test the estimator applies (it measures from the opening height).
-  const counted =
-    opening.type === 'window' && spacingIn > 0 && wallHeightIn - heightIn > spacingIn ? slots : 0
-
-  const sillTopIn = opening.type === 'window' ? headBottomIn - roughHeightIn : 0
-  const crippleBelowLengthIn =
-    opening.type === 'window' ? sillTopIn - PLATE_THICKNESS_IN - PLATE_THICKNESS_IN : 0
-
-  const headerLengthIn = widthIn + HEADER_ROUGH_OPENING_ALLOWANCE_IN
-  return {
-    headerLengthIn,
-    jackLengthIn: headBottomIn - PLATE_THICKNESS_IN,
-    crippleAboveLengthIn: plateUndersideIn - (headBottomIn + headerDepthIn),
-    crippleBelowLengthIn,
-    sillLengthIn: opening.type === 'window' ? headerLengthIn - 2 * STUD_THICKNESS_IN : 0,
-    countedCripples: counted,
-    crippleSlots: slots,
-  }
-}
-
 export function derivePieces(project: Project, options: DerivePiecesOptions = {}): DerivedPieces {
   const { walls, openings, settings } = project
   const system = project.measurementSystem
-  const includeUncounted = options.includeUncounted ?? true
   const maxPlateLengthIn = options.maxPlateLengthIn ?? DEFAULT_MAX_PLATE_LENGTH_IN
   const spacingIn = getStudSpacingIn(settings)
   const wallSize = getWallLumberSize(settings)
@@ -325,7 +235,7 @@ export function derivePieces(project: Project, options: DerivePiecesOptions = {}
     lengthIn: number,
     wall: Wall | null,
     count: number,
-    extra?: { openingName?: string; inEstimate?: boolean },
+    extra?: { openingName?: string },
   ) => {
     for (let i = 0; i < count; i++) {
       pieces.push({
@@ -336,7 +246,6 @@ export function derivePieces(project: Project, options: DerivePiecesOptions = {}
         wallId: wall ? wall.id : null,
         wallName: wall ? wall.name : PROJECT_WIDE_WALL_NAME,
         openingName: extra?.openingName,
-        inEstimate: extra?.inEstimate ?? true,
       })
     }
   }
@@ -354,7 +263,7 @@ export function derivePieces(project: Project, options: DerivePiecesOptions = {}
     const lengthIn = lengthToInches(wall.length, system)
     const heightIn = lengthToInches(wall.height, system)
     const studLengthIn = getStudLengthIn(heightIn, settings)
-    const baseStuds = lengthIn > 0 && spacingIn > 0 ? Math.ceil(lengthIn / spacingIn) + 1 : 0
+    const baseStuds = lengthIn > 0 && spacingIn > 0 ? Math.ceil(lengthIn / spacingIn - 1e-6) + 1 : 0
 
     if (studLengthIn <= 0) {
       notes.push(`${wall.name}: wall is too short for its plates, so no studs were generated.`)
@@ -374,7 +283,7 @@ export function derivePieces(project: Project, options: DerivePiecesOptions = {}
 
     // Openings on this wall.
     for (const opening of openingsByWall.get(wall.id) ?? []) {
-      const qty = Math.max(0, Math.round(safeNumber(opening.quantity, 0)))
+      const qty = openingQuantity(opening)
       if (qty === 0) continue
       const g = computeOpeningGeometry(opening, wall, project, spacingIn)
       const tag = { openingName: opening.name }
@@ -387,58 +296,26 @@ export function derivePieces(project: Project, options: DerivePiecesOptions = {}
       }
       add(opening.headerSize, 'header', g.headerLengthIn, wall, HEADER_LUMBER_PIECES * qty, tag)
 
-      const aboveFits = g.crippleAboveLengthIn >= MIN_CRIPPLE_LENGTH_IN
-      if (g.countedCripples > 0) {
-        if (aboveFits) {
-          add(wallSize, 'cripple-above', g.crippleAboveLengthIn, wall, g.countedCripples * qty, tag)
-        } else {
-          notes.push(
-            `${opening.name}: the estimate counts ${g.countedCripples * qty} cripple stud(s), but the header sits tight under the top plate so there is nothing to cut.`,
-          )
-        }
-      } else if (includeUncounted && aboveFits && g.crippleSlots > 0) {
-        // Door headers (and windows the estimator skipped) still need cripples.
-        add(wallSize, 'cripple-above', g.crippleAboveLengthIn, wall, g.crippleSlots * qty, {
-          ...tag,
-          inEstimate: false,
-        })
-      }
-
-      if (includeUncounted && opening.type === 'window') {
-        add(wallSize, 'sill', g.sillLengthIn, wall, qty, { ...tag, inEstimate: false })
-        if (g.crippleBelowLengthIn >= MIN_CRIPPLE_LENGTH_IN && g.crippleSlots > 0) {
-          add(wallSize, 'cripple-below', g.crippleBelowLengthIn, wall, g.crippleSlots * qty, {
-            ...tag,
-            inEstimate: false,
-          })
-        }
-      }
+      add(wallSize, 'cripple-above', g.crippleAboveLengthIn, wall, g.cripplesAbove * qty, tag)
+      if (g.sillLengthIn > 0) add(wallSize, 'sill', g.sillLengthIn, wall, qty, tag)
+      add(wallSize, 'cripple-below', g.crippleBelowLengthIn, wall, g.cripplesBelow * qty, tag)
     }
 
     // Blocking: one block per stud bay.
     const blockLengthIn = spacingIn - STUD_THICKNESS_IN
     if (settings.blockingType !== 'none' && blockLengthIn > 0 && lengthIn > 0 && spacingIn > 0) {
-      const bays = Math.ceil(lengthIn / spacingIn)
+      const bays = Math.ceil(lengthIn / spacingIn - 1e-6)
       const blocks = settings.blockingType === 'staggered' ? Math.ceil(bays * 1.15 - 1e-9) : bays
       add(wallSize, 'blocking', blockLengthIn, wall, blocks)
     }
   }
 
-  // The estimator bills a header for every opening, even one whose wall is gone.
+  // Like the estimate, leave out openings whose wall is gone, but say so.
   const wallIds = new Set(walls.map((w) => w.id))
   for (const opening of openings) {
-    if (wallIds.has(opening.wallId)) continue
-    const qty = Math.max(0, Math.round(safeNumber(opening.quantity, 0)))
-    const widthIn = smallLengthToInches(opening.width, system)
-    add(
-      opening.headerSize,
-      'header',
-      widthIn + HEADER_ROUGH_OPENING_ALLOWANCE_IN,
-      null,
-      HEADER_LUMBER_PIECES * qty,
-      { openingName: opening.name },
-    )
-    if (qty > 0) notes.push(`${opening.name}: not assigned to a wall, so only its header is listed.`)
+    if (!wallIds.has(opening.wallId) && openingQuantity(opening) > 0) {
+      notes.push(`${opening.name}: not assigned to a wall, so it is left out.`)
+    }
   }
 
   // Project-wide additional studs (backing, extras) at the tallest stud length.
@@ -459,7 +336,6 @@ export function isPlateRole(role: PieceRole): boolean {
 }
 
 export interface Reconciliation {
-  /** Stud pieces the estimate counts (excludes `inEstimate: false`). */
   studPieces: number
   estimateStuds: number
   studsMatch: boolean
@@ -471,8 +347,6 @@ export interface Reconciliation {
   headerFeet: number
   estimateHeaderFeet: number
   headersMatch: boolean
-  /** Pieces in the cut list that the estimate does not count. */
-  uncountedPieces: number
   matches: boolean
 }
 
@@ -489,12 +363,7 @@ export function reconcileWithEstimate(
   let studPieces = 0
   let plateIn = 0
   let headerIn = 0
-  let uncountedPieces = 0
   for (const piece of pieces) {
-    if (!piece.inEstimate) {
-      uncountedPieces++
-      continue
-    }
     if (isStudRole(piece.role)) studPieces++
     else if (isPlateRole(piece.role)) plateIn += piece.lengthIn
     else if (piece.role === 'header') headerIn += piece.lengthIn
@@ -520,7 +389,6 @@ export function reconcileWithEstimate(
     headerFeet,
     estimateHeaderFeet,
     headersMatch,
-    uncountedPieces,
     matches: studsMatch && platesMatch && headersMatch,
   }
 }

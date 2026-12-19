@@ -22,7 +22,6 @@ export function WallTickets({ projectId, tickets, system, onPrint }: WallTickets
   if (tickets.length === 0) {
     return <p className="text-sm text-zinc-600">No pieces to cut yet.</p>
   }
-  const anyUncounted = tickets.some((ticket) => ticket.lines.some((line) => !line.inEstimate))
   const allKeys = tickets.flatMap((ticket) => ticket.lines.map((line) => line.key))
   const doneTotal = allKeys.filter((key) => checked[key]).length
 
@@ -81,12 +80,6 @@ export function WallTickets({ projectId, tickets, system, onPrint }: WallTickets
                       </span>
                       <span className={`min-w-0 flex-1 text-sm ${isDone ? 'text-zinc-500 line-through' : 'text-zinc-800'}`}>
                         <span className="font-medium">{ROLE_LABELS[line.role]}</span>
-                        {!line.inEstimate && (
-                          <span title="Not counted in the material estimate">
-                            {' '}
-                            *<span className="sr-only"> (not counted in the material estimate)</span>
-                          </span>
-                        )}
                         <span className="block text-xs text-zinc-600">
                           <span className="font-mono">{line.sizeLabel}</span>
                           {line.openingName ? ` · ${line.openingName}` : ''}
@@ -107,9 +100,6 @@ export function WallTickets({ projectId, tickets, system, onPrint }: WallTickets
           </section>
         )
       })}
-      {anyUncounted && (
-        <p className="text-sm text-zinc-600">* Piece is not counted in the material estimate.</p>
-      )}
     </div>
   )
 }

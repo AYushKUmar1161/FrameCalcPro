@@ -13,12 +13,23 @@ export const DEMO_PROJECT_PATH = `/projects/${DEMO_PROJECT_ID}`
 
 /** Page container: capped and centred on large screens. */
 export const CONTAINER = 'mx-auto w-full max-w-6xl px-5 sm:px-8'
-/** Vertical rhythm for a standard section. */
-export const SECTION_Y = 'py-16 sm:py-20 lg:py-24'
+/** Wider container for content laid over the scene. */
+export const SCENE_CONTAINER = 'mx-auto w-full max-w-[88rem] px-4 sm:px-8 lg:px-12'
+/**
+ * Section content set straight on the house scene, like the opening. Phones get a soft
+ * full-width shade that fades out above and below; on desktop the page's left-hand scrim
+ * does that job. No backdrop blur: the scene redraws as you scroll.
+ */
+export const PANEL =
+  'relative isolate [text-shadow:0_1px_10px_rgba(0,0,0,0.65)] before:absolute before:-inset-x-4 before:-inset-y-24 before:-z-10 before:bg-[linear-gradient(to_bottom,transparent,rgba(5,8,13,0.72)_6rem,rgba(5,8,13,0.72)_calc(100%-6rem),transparent)] sm:before:-inset-x-8 lg:before:hidden'
+/** Left-hand reading column on desktop, full width on phones; the house shows to its right. */
+export const COLUMN = 'w-full min-w-0 lg:max-w-[36rem] xl:max-w-[38rem]'
+/** Open scene between panels, so the house is seen going up. */
+export const GAP = 'mt-[42svh] lg:mt-[58svh]'
 /** In-page anchors land below the sticky navbar. */
 export const ANCHOR_OFFSET = 'scroll-mt-20'
 /** One card treatment for the whole page. */
-export const CARD = 'rounded-2xl border border-white/10 bg-[#0D121C]'
+export const CARD = 'rounded-2xl border border-white/15 bg-[#05080D]/50'
 
 const BUTTON_BASE =
   'inline-flex min-h-12 items-center justify-center gap-2 rounded-xl px-6 text-base font-semibold transition-[filter,background-color,border-color] duration-150'
@@ -27,8 +38,8 @@ export const BUTTON_SECONDARY = `${BUTTON_BASE} border border-white/25 bg-white/
 
 export const H2 = 'text-balance text-[clamp(1.75rem,1.2rem+2.2vw,2.75rem)] font-bold leading-[1.12] tracking-tight text-white'
 export const H3 = 'text-balance text-[clamp(1.375rem,1.15rem+1vw,1.875rem)] font-bold leading-tight tracking-tight text-white'
-export const LEAD = 'max-w-[65ch] text-base leading-relaxed text-zinc-300 sm:text-[1.0625rem]'
-export const BODY = 'max-w-[65ch] text-base leading-relaxed text-zinc-300'
+export const LEAD = 'max-w-[65ch] text-base leading-relaxed text-zinc-100 sm:text-[1.0625rem]'
+export const BODY = 'max-w-[65ch] text-base leading-relaxed text-zinc-100'
 
 export function Eyebrow({ children }: { children: ReactNode }) {
   return (
@@ -88,7 +99,7 @@ export function Depiction({
         <span className="truncate font-mono text-xs font-medium uppercase tracking-[0.14em] text-zinc-300">{title}</span>
       </div>
       <div className="p-4 sm:p-5">{children}</div>
-      <figcaption className="border-t border-white/10 px-4 py-2.5 text-sm leading-snug text-zinc-400">{caption}</figcaption>
+      <figcaption className="border-t border-white/10 px-4 py-2.5 text-sm leading-snug text-zinc-200">{caption}</figcaption>
     </figure>
   )
 }

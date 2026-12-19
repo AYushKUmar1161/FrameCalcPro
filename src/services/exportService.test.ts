@@ -101,7 +101,7 @@ describe('CSV export', () => {
     expect(sumOfLines).toBeCloseTo(estimate.subtotal, 2)
     expect(total('Misc hardware allowance')).toBe(estimate.miscHardware)
     expect(total('Estimated total')).toBe(estimate.estimatedTotal)
-    expect(total('Estimated total')).toBe(175180)
+    expect(total('Estimated total')).toBe(175960)
   })
 
   it('follows the workspace currency and never prints a currency glyph', () => {
@@ -169,7 +169,7 @@ describe('PDF export', () => {
     expect(out).toContain('05 Mar 2026')
     expect(out).toContain('Imperial \\(ft, in\\)')
     expect(out).toContain('(Estimated total)')
-    expect(out).toContain('(INR 1,75,180.00)')
+    expect(out).toContain('(INR 1,75,960.00)')
     expect(out).toContain('(Assumptions)')
     expect(out).toContain('(Disclaimer)')
     expect(out).toContain('not a substitute for structural engineering')
@@ -189,7 +189,7 @@ describe('PDF export', () => {
       expect(out).not.toMatch(/[₹€£]/)
     }
     setCurrency('USD')
-    expect(pdfString(demo())).toContain('($1,75,180.00)'.replace('1,75,180', '175,180'))
+    expect(pdfString(demo())).toContain('($1,75,960.00)'.replace('1,75,960', '175,960'))
   })
 
   it('replaces characters outside the PDF font instead of printing garbage', () => {
@@ -216,7 +216,7 @@ describe('PDF export', () => {
     expect(doc.getNumberOfPages()).toBeGreaterThan(2)
     const out = doc.output()
     expect(out).toContain('(Custom item 120)')
-    expect(out).toContain('(INR 1,75,300.00)')
+    expect(out).toContain('(INR 1,76,080.00)')
     expect(out).toContain(`(Page ${doc.getNumberOfPages()} of ${doc.getNumberOfPages()})`)
   })
 })
@@ -227,7 +227,7 @@ describe('report helpers', () => {
     const estimate = calculateFramingEstimate(project)
     const report = buildEstimateReport(project, estimate, NOW)
     const value = (label: string) => report.summary.find((s) => s.label === label)?.value
-    expect(value('Studs to order')).toBe('165 (150 before waste)')
+    expect(value('Studs to order')).toBe('163 (148 before waste)')
     expect(value('Plates to order')).toBe('47 boards (420.0 LF)')
     expect(report.estimatedTotal).toBe(estimate.estimatedTotal)
     expect(report.lines).toHaveLength(estimate.materialLines.length)

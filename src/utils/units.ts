@@ -89,14 +89,6 @@ export function smallLengthToInches(
   return value / MM_PER_INCH
 }
 
-export function inchesToSmallDisplayLength(
-  inches: number,
-  system: MeasurementSystem,
-): number {
-  if (system === 'imperial') return inches
-  return inches * MM_PER_INCH
-}
-
 /** Wall-scale length (ft or m) to feet. */
 export function lengthToFeet(value: number, system: MeasurementSystem): number {
   return lengthToInches(value, system) / INCHES_PER_FOOT

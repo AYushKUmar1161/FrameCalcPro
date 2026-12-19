@@ -290,7 +290,7 @@ describe('Framing Calculator — unit handling', () => {
     }
   }
 
-  it('keeps the demo-sized imperial estimate unchanged', () => {
+  it('matches the demo house worked out by hand', () => {
     const project = createMockProject({
       walls: [
         { id: 'n', name: 'North', length: 40, height: 8 },
@@ -306,12 +306,18 @@ describe('Framing Calculator — unit handling', () => {
       ],
     })
     const est = calculateFramingEstimate(project)
-    expect(est.studBreakdown.totalRequired).toBe(150)
-    expect(est.studBreakdown.totalWithWaste).toBe(165)
+    // 110 layout + 8 end + 12 corner + 8 king + 8 jack = 146 full studs, plus 12 cripples:
+    // two over each of the four headers and two under each of the two window sills.
+    expect(est.studBreakdown.crippleStuds).toBe(12)
+    expect(est.studBreakdown.totalRequired).toBe(158)
+    // The four 29 in sill cripples fill one stud with three, so two studs cover all twelve.
+    expect(est.studBreakdown.toBuy).toBe(148)
+    expect(est.studBreakdown.totalWithWaste).toBe(163)
+    expect(est.sills).toMatchObject({ pieces: 2, linearFeet: 7, boardsRequired: 1 })
     expect(est.plateBreakdown.totalLinearFeet).toBe(420)
     expect(est.plateBreakdown.totalWithWaste).toBe(47)
-    expect(est.subtotal).toBe(171680)
-    expect(est.estimatedTotal).toBe(175180)
+    expect(est.subtotal).toBe(172460)
+    expect(est.estimatedTotal).toBe(175960)
   })
 
   it('gives a metric project the same quantities and cost as its imperial twin', () => {
@@ -430,5 +436,49 @@ describe('Framing Calculator — unit handling', () => {
     }
     const { assumptions } = calculateFramingEstimate(project)
     expect(assumptions.studSpacing).toBe('450 mm (17.72") on center')
+  })
+})
+
+describe('Framing Calculator: buying the right boards', () => {
+  const wall = (id: string, length: number, height: number): Wall => ({ id, name: id, length, height })
+  const opening = (over: Partial<Opening>): Opening =>
+    ({ id: 'o', name: 'Opening', type: 'door', wallId: 'a', width: 36, height: 80, quantity: 1, headerSize: '2x10', ...over }) as Opening
+  const estimate = (walls: Wall[], openings: Opening[] = [], wastePercent = 0) =>
+    calculateFramingEstimate(
+      createMockProject({ walls, openings, settings: { ...DEFAULT_FRAMING_SETTINGS, wastePercent } }),
+    )
+
+  it('never bills a header from boards too short to cut it', () => {
+    // A 16 ft garage door needs two 16'-3" pieces: 8 ft boards cannot make either.
+    const [header] = estimate([wall('a', 24, 8)], [opening({ width: 192, height: 84 })]).headerBreakdowns
+    expect(header).toMatchObject({ stockLengthFt: 18, boardsRequired: 2 })
+    const price8 = getDefaultMaterialPrices().header2x10
+    expect(header.unitCost).toBe((price8 * 18) / 8)
+    expect(header.totalCost).toBe(2 * header.unitCost)
+  })
+
+  it('picks the board length that wastes least', () => {
+    // Two 5'-3" pieces: one 12 ft board instead of two 8 ft boards.
+    const [header] = estimate([wall('a', 24, 8)], [opening({ width: 60 })]).headerBreakdowns
+    expect(header).toMatchObject({ stockLengthFt: 12, boardsRequired: 1 })
+  })
+
+  it('buys longer studs only for the walls that need them', () => {
+    const est = estimate([wall('a', 40, 8), wall('b', 20, 10)])
+    expect(est.studBreakdown.stock.map((g) => g.stockLengthFt)).toEqual([8, 10])
+    expect(est.studBreakdown.stock.reduce((n, g) => n + g.boardsRequired, 0)).toBe(est.studBreakdown.totalRequired)
+    const lines = est.materialLines.filter((l) => l.id.startsWith('line-studs'))
+    expect(lines.map((l) => [l.id, l.size])).toEqual([
+      ['line-studs', '2x4 × 8 ft'],
+      ['line-studs-10ft', '2x4 × 10 ft'],
+    ])
+    expect(lines[1].unitCost).toBe((lines[0].unitCost * 10) / 8)
+  })
+
+  it('counts cripples over a door header and none where the header meets the plates', () => {
+    const over = estimate([wall('a', 24, 9)], [opening({ headerSize: '2x8' })])
+    expect(over.studBreakdown.crippleStuds).toBe(2)
+    const tight = estimate([wall('a', 24, 8)], [opening({ headerSize: '2x12' })])
+    expect(tight.studBreakdown.crippleStuds).toBe(0)
   })
 })

@@ -191,18 +191,6 @@ export function formatRealArea(
     : `${value.toFixed(2)} sq m`
 }
 
-export function feetToInches(feet: number): number {
-  return feet * INCHES_PER_FOOT
-}
-
-export function metersToInches(meters: number): number {
-  return meters * INCHES_PER_METER
-}
-
 export function inchesToFeet(inches: number): number {
   return inches / INCHES_PER_FOOT
-}
-
-export function inchesToMeters(inches: number): number {
-  return inches / INCHES_PER_METER
 }

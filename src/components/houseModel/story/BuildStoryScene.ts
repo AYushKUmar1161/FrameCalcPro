@@ -1,16 +1,14 @@
 import * as THREE from 'three'
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
-import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js'
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
-import { bakeHouseTexturesAsync, createHouseMaterials, disposeHouseMaterials } from '../materials/HouseMaterials'
-import { buildRusticLogHouse, disposeHouseModel } from '../geometry/RusticLogHouseModel'
 import { buildSite } from '../environment/Site'
 import { createLightingRig } from '../environment/LightingRig'
 import { detectDefaultQuality } from '../quality'
 import type { RenderQuality } from '../types'
-import { assignBuildOrder, type BuildOrderSummary } from './buildOrder'
+import type { BuildOrderSummary } from './buildOrder'
+import { loadStoryHouse } from './storyHouse'
 import { applyBuildReveal, createBuildRevealDepthMaterial, createBuildRevealUniforms } from './buildReveal'
 import { fovForAspect, sampleCameraPath } from './cameraPath'
 import { ENVIRONMENT_STEPS, environmentStep, sampleLighting } from './lightingTimeline'
@@ -39,7 +37,7 @@ export interface BuildStoryScene {
   resize: (width: number, height: number) => void
   dispose: () => void
   /** Rolling statistics for diagnostics. */
-  stats: { frames: number; lastFrameMs: number; setupMs: number; phases: Record<string, number> }
+  stats: { frames: number; lastFrameMs: number; setupMs: number; drawCalls: number; phases: Record<string, number> }
 }
 
 export interface BuildStorySceneOptions {
@@ -47,6 +45,11 @@ export interface BuildStorySceneOptions {
   height: number
   /** Forces the light pipeline (e.g. on small screens). */
   forceLow?: boolean
+  /**
+   * Moves the picture sideways, as a fraction of the width (0.16 = house sits right of
+   * centre), so page content on the left does not cover it.
+   */
+  shiftFor?: (width: number, height: number) => number
   onContextLost?: () => void
   /** Polled between setup phases; return true to abandon the setup (e.g. after unmount). */
   isCancelled?: () => boolean
@@ -81,7 +84,7 @@ export async function createBuildStoryScene(
   }
   /** Ends a phase: records its duration, yields, and reports whether to carry on. */
   const phaseDone = async (name: string): Promise<boolean> => {
-    phases[name] = Math.round(performance.now() - phaseStart)
+    phases[name] = (phases[name] ?? 0) + Math.round(performance.now() - phaseStart)
     await nextFrame()
     phaseStart = performance.now()
     if (options.isCancelled?.()) {
@@ -115,29 +118,25 @@ export async function createBuildStoryScene(
   const camera = new THREE.PerspectiveCamera(36, width / height, 0.25, 6000)
 
   const materialOptions = {
-    textureSize: quality === 'high' ? 512 : 256,
+    // seen at a distance and behind text: 256 px maps are enough and bake four times faster
+    textureSize: 256,
     anisotropy: Math.min(8, renderer.capabilities.getMaxAnisotropy()),
   }
-  // textures are baked one per frame so no single step blocks the page for long
-  const textures = await bakeHouseTexturesAsync(materialOptions, nextFrame, options.isCancelled)
-  if (!textures) {
+  const house = await loadStoryHouse(materialOptions, nextFrame, options.isCancelled)
+  if (!house) {
     dispose()
     return null
   }
-  const materials = createHouseMaterials(materialOptions, textures)
-  cleanups.push(() => disposeHouseMaterials(materials))
-  if (!(await phaseDone('materials'))) return null
-
-  const house = buildRusticLogHouse(materials)
-  cleanups.push(() => disposeHouseModel(house))
-  const buildOrder = assignBuildOrder(house)
+  cleanups.push(house.dispose)
+  const { materials, buildOrder } = house
+  if (!(await phaseDone('house'))) return null
 
   // Reveal shader on every material the house uses, plus a matching shadow depth material.
   const uniforms = createBuildRevealUniforms()
   const depthMaterial = createBuildRevealDepthMaterial(uniforms)
   cleanups.push(() => depthMaterial.dispose())
   const patched = new Set<THREE.Material>()
-  house.rootGroup.traverse((obj) => {
+  house.group.traverse((obj) => {
     const mesh = obj as THREE.Mesh
     if (!mesh.isMesh) return
     const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
@@ -151,11 +150,11 @@ export async function createBuildStoryScene(
     // pieces travel a little outside their resting bounds while settling
     mesh.frustumCulled = false
   })
-  scene.add(house.rootGroup)
+  scene.add(house.group)
   cleanups.push(() => scene.clear())
-  if (!(await phaseDone('house'))) return null
+  if (!(await phaseDone('reveal'))) return null
 
-  const site = buildSite(materials)
+  const site = buildSite(materials, house.siteData)
   site.setQuality(quality)
   scene.add(site.group)
   cleanups.push(() => site.dispose())
@@ -167,29 +166,14 @@ export async function createBuildStoryScene(
 
   let composer: EffectComposer | null = null
   let bloom: UnrealBloomPass | null = null
-  let ambientOcclusion: GTAOPass | null = null
   if (quality === 'high') {
     const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 })
     composer = new EffectComposer(renderer, target)
     composer.setPixelRatio(pixelRatio)
     composer.setSize(width, height)
     composer.addPass(new RenderPass(scene, camera))
-    const gtao = new GTAOPass(scene, camera, width, height)
-    gtao.blendIntensity = 1
-    gtao.updateGtaoMaterial({
-      radius: 0.7,
-      distanceExponent: 1.4,
-      thickness: 1.6,
-      distanceFallOff: 1,
-      scale: 1.15,
-      samples: 8,
-      screenSpaceRadius: false,
-    })
-    gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, radiusExponent: 2, rings: 2, samples: 8 })
-    // the AO G-buffer must see the same partially built house
-    applyBuildReveal(gtao.normalMaterial, uniforms)
-    composer.addPass(gtao)
-    ambientOcclusion = gtao
+    // No ambient occlusion pass: it would draw the whole scene a second time each frame,
+    // and the baked material maps already carry the contact shading seen at this distance.
     bloom = new UnrealBloomPass(new THREE.Vector2(width, height), 0.2, 0.55, 1.15)
     bloom.enabled = false
     composer.addPass(bloom)
@@ -206,15 +190,15 @@ export async function createBuildStoryScene(
   const lookTarget = new THREE.Vector3()
   let lastEnvironmentStep = -1
   let lastEnvironmentAt = 0
-  const stats = { frames: 0, lastFrameMs: 0, setupMs: 0, phases }
+  const stats = { frames: 0, lastFrameMs: 0, setupMs: 0, drawCalls: 0, phases }
 
   // Horizon colours for every environment step, measured once during setup so that no
   // frame during scrolling has to wait on a GPU read-back.
   const hazeByStep: THREE.Color[] = []
 
   // Dynamic resolution: when consecutive frames keep coming in late, render fewer pixels
-  // (and finally drop ambient occlusion) instead of stuttering. It only ever steps down.
-  const RESOLUTION_STEPS = [1, 0.85, 0.7, 0.58]
+  // instead of stuttering. It only ever steps down.
+  const RESOLUTION_STEPS = [1, 0.85, 0.7]
   let resolutionStep = 0
   let lastRenderAt = 0
   let slowFrames = 0
@@ -232,7 +216,8 @@ export async function createBuildStoryScene(
     const gap = now - lastRenderAt
     lastRenderAt = now
     // only consecutive animation frames say anything about speed
-    if (gap <= 0 || gap > 120) {
+    // and a frame held up by the processor is not helped by drawing fewer pixels
+    if (gap <= 0 || gap > 120 || stats.lastFrameMs > gap * 0.6) {
       slowFrames = 0
       return
     }
@@ -244,8 +229,6 @@ export async function createBuildStoryScene(
     if (resolutionStep < RESOLUTION_STEPS.length - 1) {
       resolutionStep++
       applyResolution()
-    } else if (ambientOcclusion?.enabled) {
-      ambientOcclusion.enabled = false
     }
   }
 
@@ -267,16 +250,19 @@ export async function createBuildStoryScene(
     camera.lookAt(lookTarget)
     camera.fov = fovForAspect(cam.fov, width / height)
     camera.aspect = width / height
+    const shift = options.shiftFor?.(width, height) ?? 0
+    if (shift) camera.setViewOffset(width, height, -shift * width, 0, width, height)
+    else camera.clearViewOffset()
     camera.updateProjectionMatrix()
 
     // The sky probe (IBL + haze colour) refreshes on a fixed grid of the progress, so the
     // result depends only on where you are, never on the direction you scrolled from.
-    // While scrolling the probe is rebuilt at most every 150 ms; the frame the scroll
+    // While scrolling the probe is rebuilt at most every 250 ms; the frame the scroll
     // settles on always gets its own step, so a resting view never depends on the route.
     const step = environmentStep(lightP)
     let environmentStale = false
     if (step !== lastEnvironmentStep) {
-      if (renderOptions.settle || t0 - lastEnvironmentAt > 150) {
+      if (renderOptions.settle || t0 - lastEnvironmentAt > 250) {
         lastEnvironmentStep = step
         lastEnvironmentAt = t0
         rig.applyConfig(sampleLighting(step / ENVIRONMENT_STEPS), true, { haze: hazeByStep[step] })
@@ -292,11 +278,15 @@ export async function createBuildStoryScene(
       bloom.strength = light.bloomStrength
     }
 
-    renderer.shadowMap.needsUpdate = true
+    // while moving, shadows refresh every other frame; a resting frame is always exact
+    renderer.shadowMap.needsUpdate = renderOptions.settle === true || stats.frames % 2 === 0
+    renderer.info.autoReset = false
+    renderer.info.reset()
     if (composer) composer.render()
     else renderer.render(scene, camera)
 
     stats.frames++
+    stats.drawCalls = renderer.info.render.calls
     stats.lastFrameMs = performance.now() - t0
     return environmentStale
   }
@@ -318,20 +308,38 @@ export async function createBuildStoryScene(
 
   // Light the scene for the opening frame, then compile every shader off the main thread
   // where the driver allows it, so the first visible frame does not stall.
-  for (let step = 0; step <= ENVIRONMENT_STEPS; step++) {
-    hazeByStep.push(rig.measureHaze(sampleLighting(step / ENVIRONMENT_STEPS)))
-    if (step % 12 === 11 && !(await phaseDone('haze'))) return null
+  // The colour changes slowly: measure every few steps and blend in between.
+  const HAZE_STRIDE = 6
+  for (let step = 0; step < ENVIRONMENT_STEPS; step += HAZE_STRIDE) {
+    const from = hazeByStep[step] ?? rig.measureHaze(sampleLighting(step / ENVIRONMENT_STEPS))
+    const to = rig.measureHaze(sampleLighting((step + HAZE_STRIDE) / ENVIRONMENT_STEPS))
+    for (let i = 0; i <= HAZE_STRIDE; i++) hazeByStep[step + i] = from.clone().lerp(to, i / HAZE_STRIDE)
+    if (!(await phaseDone('haze'))) return null
   }
   rig.applyConfig(sampleLighting(0), true, { haze: hazeByStep[0] })
   site.setAtmosphere(rig.haze)
   lastEnvironmentStep = 0
   if (!(await phaseDone('lighting'))) return null
+  // Shaders depend on where they draw to, so compile against the target really used.
   try {
+    if (composer) renderer.setRenderTarget(composer.renderTarget1)
     await renderer.compileAsync(scene, camera)
   } catch {
     // compilation simply happens on first render instead
+  } finally {
+    renderer.setRenderTarget(null)
   }
   if (!(await phaseDone('shaders'))) return null
+
+  // Draw a few points of the build while the still picture covers the canvas, so every
+  // buffer and effect is on the GPU before the first scroll.
+  for (const p of [0, 0.35, 0.7, 1, 0]) {
+    render(p, { settle: true })
+    if (!(await phaseDone('warm-up'))) return null
+  }
+  lastRenderAt = 0
+  slowFrames = 0
+  frameInterval = 0
 
   stats.setupMs = performance.now() - setupStart
   return { quality, buildOrder, render, resize, dispose, stats }

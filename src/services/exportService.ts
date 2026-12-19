@@ -122,7 +122,7 @@ export function buildEstimateReport(
     },
     {
       label: 'Studs to order',
-      value: `${studBreakdown.totalWithWaste} (${studBreakdown.totalRequired} before waste)`,
+      value: `${studBreakdown.totalWithWaste} (${studBreakdown.toBuy} before waste)`,
     },
     {
       label: 'Plates to order',

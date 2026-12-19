@@ -37,7 +37,6 @@ interface CutListSettingsCardProps {
   /** Sizes this project actually uses, with their display labels. */
   sizes: { size: LumberSize; label: string }[]
   system: MeasurementSystem
-  uncountedPieces: number
   isCustomised: boolean
   /** Starting price for a new stock length of this size. */
   suggestPrice: (size: LumberSize, lengthIn: number) => number
@@ -218,7 +217,6 @@ export function CutListSettingsCard({
   settings,
   sizes,
   system,
-  uncountedPieces,
   isCustomised,
   suggestPrice,
   onChange,
@@ -314,24 +312,6 @@ export function CutListSettingsCard({
             hint="Shorter offcuts count as scrap."
           />
         </div>
-
-        <label className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-zinc-200/80 bg-zinc-50/60 p-3">
-          <input
-            type="checkbox"
-            className="mt-0.5 h-5 w-5 shrink-0 cursor-pointer rounded border-zinc-300 accent-brand-600"
-            checked={settings.includeUncounted}
-            onChange={(e) => onChange({ ...settings, includeUncounted: e.target.checked })}
-          />
-          <span className="text-sm text-zinc-700">
-            <span className="font-medium text-zinc-900">Include framing pieces the estimate does not count</span>
-            <span className="mt-0.5 block text-xs text-zinc-600">
-              Window sills, cripples under sills and cripples over door headers.
-              {settings.includeUncounted
-                ? ` Currently ${uncountedPieces} piece${uncountedPieces !== 1 ? 's' : ''}.`
-                : ' Currently left out, so the cut list covers exactly what the estimate counts.'}
-            </span>
-          </span>
-        </label>
 
         <section aria-labelledby="cutlist-stock-heading">
           <h4 id="cutlist-stock-heading" className="text-xs font-medium uppercase tracking-wider text-zinc-600">

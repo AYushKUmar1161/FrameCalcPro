@@ -91,11 +91,10 @@ describe('derivePieces: one 12 ft x 8 ft wall, 16" O.C., double top plate, one 3
     expect(headers.every((p) => p.size === '2x8' && p.openingName === 'Door')).toBe(true)
   })
 
-  it('adds the door-header cripples the estimate does not count, flagged as such', () => {
+  it('cuts cripples over the door header', () => {
     // Plate underside 93, header top 83 + 7.25 = 90.25 -> 2.75; ceil(36 / 16) - 1 = 2.
     const cripples = select(pieces, 'cripple-above')
     expect(lengths(cripples)).toEqual([2.75, 2.75])
-    expect(cripples.every((p) => !p.inEstimate)).toBe(true)
     expect(select(pieces, 'cripple-below')).toHaveLength(0)
     expect(select(pieces, 'sill')).toHaveLength(0)
   })
@@ -120,24 +119,18 @@ describe('derivePieces: one 12 ft x 8 ft wall, 16" O.C., double top plate, one 3
   })
 
   it('reconciles with calculateFramingEstimate', () => {
-    expect(estimate.studBreakdown.totalRequired).toBe(16)
+    expect(estimate.studBreakdown.totalRequired).toBe(18)
     const rec = reconcileWithEstimate(pieces, estimate, project)
-    expect(rec.studPieces).toBe(16)
+    expect(rec.studPieces).toBe(18)
     expect(rec.studsMatch).toBe(true)
     expect(rec.plateLength).toBeCloseTo(36, 6)
     expect(rec.estimatePlateLength).toBe(36)
     expect(rec.platesMatch).toBe(true)
     expect(rec.headerFeet).toBeCloseTo(6.5, 6)
     expect(rec.headersMatch).toBe(true)
-    expect(rec.uncountedPieces).toBe(2)
     expect(rec.matches).toBe(true)
   })
 
-  it('drops the uncounted pieces on request', () => {
-    const counted = derivePieces(project, { includeUncounted: false }).pieces
-    expect(counted).toHaveLength(30)
-    expect(counted.every((p) => p.inEstimate)).toBe(true)
-  })
 })
 
 describe('derivePieces: two walls with a window', () => {
@@ -155,23 +148,21 @@ describe('derivePieces: two walls with a window', () => {
     // Head at 83, 2x6 header 5.5 deep, plate underside 93.
     expect(lengths(select(onB, 'jack-stud'))).toEqual([81.5, 81.5])
     expect(lengths(select(onB, 'header', '2x6'))).toEqual([51, 51])
-    // Counted by the estimate: ceil(48 / 16) - 1 = 2 cripples, 93 - 88.5 = 4.5 long.
+    // ceil(48 / 16) - 1 = 2 cripples, 93 - 88.5 = 4.5 long.
     const above = select(onB, 'cripple-above')
     expect(lengths(above)).toEqual([4.5, 4.5])
-    expect(above.every((p) => p.inEstimate)).toBe(true)
-    // Not counted: sill between the jacks, and cripples under it.
+    // Sill between the jacks, and cripples under it.
     // Sill top = 83 - (48 + 3) = 32; cripple = 32 - 1.5 sill - 1.5 plate = 29.
     expect(lengths(select(onB, 'sill'))).toEqual([48])
     const below = select(onB, 'cripple-below')
     expect(lengths(below)).toEqual([29, 29])
-    expect(below.every((p) => !p.inEstimate)).toBe(true)
   })
 
   it('reconciles with the estimate', () => {
-    // Base 10 + 9, end 4, corner 6, king 4, jack 4, cripples 2.
-    expect(estimate.studBreakdown.totalRequired).toBe(39)
+    // Base 10 + 9, end 4, corner 6, king 4, jack 4, cripples 2 (door) + 4 (window).
+    expect(estimate.studBreakdown.totalRequired).toBe(43)
     const rec = reconcileWithEstimate(pieces, estimate, project)
-    expect(rec.studPieces).toBe(39)
+    expect(rec.studPieces).toBe(43)
     expect(rec.plateLength).toBeCloseTo(66, 6)
     expect(rec.matches).toBe(true)
   })
@@ -226,7 +217,7 @@ describe('derivePieces: settings', () => {
     expect(reconcileWithEstimate(pieces, calculateFramingEstimate(project), project).matches).toBe(true)
   })
 
-  it('reports counted cripples that cannot exist instead of inventing them', () => {
+  it('cuts no cripples above a header that sits tight under the plates', () => {
     // A 2x12 header under an 8 ft double-plate wall reaches the plates.
     const project = createProject({
       walls: [wallA, wallB],
@@ -234,10 +225,8 @@ describe('derivePieces: settings', () => {
     })
     const { pieces, notes } = derivePieces(project)
     expect(select(pieces, 'cripple-above')).toHaveLength(0)
-    expect(notes.some((n) => n.includes('cripple'))).toBe(true)
-    const rec = reconcileWithEstimate(pieces, calculateFramingEstimate(project), project)
-    expect(rec.studsMatch).toBe(false)
-    expect(rec.estimateStuds - rec.studPieces).toBe(2)
+    expect(notes).toEqual([])
+    expect(reconcileWithEstimate(pieces, calculateFramingEstimate(project), project).matches).toBe(true)
   })
 
   it('converts metric projects and reconciles plates in metres', () => {
@@ -279,8 +268,8 @@ describe('demo project', () => {
     const estimate = calculateFramingEstimate(demoProject)
     const { pieces, notes } = derivePieces(demoProject)
     const rec = reconcileWithEstimate(pieces, estimate, demoProject)
-    expect(estimate.studBreakdown.totalRequired).toBe(150)
-    expect(rec.studPieces).toBe(150)
+    expect(estimate.studBreakdown.totalRequired).toBe(158)
+    expect(rec.studPieces).toBe(158)
     expect(rec.plateLength).toBeCloseTo(420, 6)
     expect(rec.estimatePlateLength).toBe(420)
     expect(rec.matches).toBe(true)

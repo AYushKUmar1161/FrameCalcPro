@@ -9,6 +9,28 @@
     <title>FrameCalcPro – Wood-Framing Takeoff, Cost Estimate and Cut List</title>
     <meta name="description" content="Wood-framing material takeoff and cost estimator. Trace walls on your floor plan or enter dimensions, price the material list at your own rates, and get a cut list of the stock boards to buy. An estimating aid, not a structural design or code-compliance tool." />
     <meta name="theme-color" content="#FF5F6D" />
+    <!-- Fonts load without holding up the first paint -->
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" media="print" onload="this.media='all'" />
+    <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" /></noscript>
+
+    <!-- Landing page only: paint the opening still before any script has loaded -->
+    <style>
+      .landing-boot { min-height: 100vh; background: #151c22 var(--boot) center / cover no-repeat; }
+      .landing-boot body { background: transparent; }
+    </style>
+    <script>
+      (function () {
+        var base = '%BASE_URL%'
+        var path = location.pathname
+        if (path !== base && path + '/' !== base) return
+        var still = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'finished' : 'opening'
+        var url = base + 'story/' + still + (matchMedia('(max-aspect-ratio: 1/1)').matches ? '-portrait' : '') + '.webp'
+        var root = document.documentElement
+        root.style.setProperty('--boot', 'url("' + url + '")')
+        root.classList.add('landing-boot')
+      })()
+    </script>
     <link rel="manifest" href="/manifest.json" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -19,7 +41,13 @@
     <meta property="og:description" content="Trace walls on your floor plan or enter dimensions, price the material list at your own rates, and get a cut list of the stock boards to buy." />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="FrameCalcPro" />
-    <meta name="twitter:card" content="summary" />
+    <!-- Link previews need absolute addresses: change these if the site moves -->
+    <meta property="og:url" content="https://ayushkumar1161.github.io/FrameCalcPro/" />
+    <meta property="og:image" content="https://ayushkumar1161.github.io/FrameCalcPro/og.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="A log cabin with the words From floor plan to lumber order" />
+    <meta name="twitter:card" content="summary_large_image" />
   </head>
   <body>
     <div id="root"></div>

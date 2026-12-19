@@ -1,14 +1,18 @@
 import { useState } from 'react'
-import { Box, Image as ImageIcon, Info } from 'lucide-react'
+import { useParams } from 'react-router-dom'
+import { Box, Frame, Image as ImageIcon, Info } from 'lucide-react'
+import { useProjectContext } from '../context/ProjectContext'
+import { FrameModelViewer } from '../features/frameModel/FrameModelViewer'
 import { House3DViewer } from '../components/houseModel/House3DViewer'
 import { HOUSE_REFERENCE_VIEWS } from '../components/houseModel/types'
 import { Card } from '../components/ui/Card'
 import { Badge } from '../components/ui/Badge'
 
-type PageTab = '3d' | 'references'
+type PageTab = 'frame' | '3d' | 'references'
 
 const TABS: { id: PageTab; label: string; icon: typeof Box }[] = [
-  { id: '3d', label: '3D model', icon: Box },
+  { id: 'frame', label: 'Your walls', icon: Frame },
+  { id: '3d', label: 'Sample cabin', icon: Box },
   { id: 'references', label: 'Reference images', icon: ImageIcon },
 ]
 
@@ -20,7 +24,11 @@ const FACTS: [string, string, string][] = [
 ]
 
 export function HouseModelPage() {
-  const [activeTab, setActiveTab] = useState<PageTab>('3d')
+  const { id } = useParams()
+  const { activeProject } = useProjectContext()
+  // Outside a project there are no walls to draw, so only the sample cabin is offered.
+  const project = id && activeProject?.id === id ? activeProject : null
+  const [activeTab, setActiveTab] = useState<PageTab>(project ? 'frame' : '3d')
 
   return (
     <div className="mx-auto max-w-7xl space-y-4 pb-10">
@@ -28,14 +36,14 @@ export function HouseModelPage() {
         <div className="min-w-0">
           <h1 className="text-2xl font-black tracking-tight text-zinc-900">3D House Model</h1>
           <p className="mt-1 max-w-2xl text-sm text-zinc-600">
-            A sample log cabin you can turn, cut open and take apart. It was modelled procedurally by eye from five reference
-            images, so it is an illustration, not an engineering drawing or a measured survey, and it is not generated from
-            your project&apos;s walls.
+            {activeTab === 'frame' && project
+              ? `The framing of ${project.name}, piece by piece, from its walls, openings and settings. It is for checking a takeoff, not a construction drawing.`
+              : 'A sample log cabin you can turn, cut open and take apart. It was modelled procedurally by eye from five reference images, so it is an illustration, not an engineering drawing or a measured survey, and it is not generated from a project.'}
           </p>
         </div>
 
         <div role="tablist" aria-label="House model views" className="inline-flex shrink-0 self-start rounded-xl bg-zinc-100 p-1 md:self-auto">
-          {TABS.map(({ id, label, icon: Icon }) => (
+          {TABS.filter((tab) => tab.id !== 'frame' || project).map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
@@ -55,7 +63,11 @@ export function HouseModelPage() {
         </div>
       </div>
 
-      {activeTab === 'references' ? (
+      {activeTab === 'frame' && project ? (
+        <div role="tabpanel" id="house-panel-frame" aria-labelledby="house-tab-frame">
+          <FrameModelViewer project={project} />
+        </div>
+      ) : activeTab === 'references' ? (
         <div role="tabpanel" id="house-panel-references" aria-labelledby="house-tab-references">
           <Card className="space-y-5 p-4 sm:p-6">
             <div>

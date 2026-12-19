@@ -13,6 +13,9 @@ export interface BuildStoryCanvasProps {
   forceLow?: boolean
 }
 
+/** Desktop page content sits on the left, so the house is framed right of centre there. */
+const shiftFor = (width: number, height: number): number => (width >= 1024 && width > height ? 0.17 : 0)
+
 /**
  * Owns the WebGL canvas of the build story. Loaded lazily, so three.js and the scene
  * code stay out of the landing page's initial bundle.
@@ -55,6 +58,7 @@ export default function BuildStoryCanvas({ onReady, onGone, onUnavailable, onRes
         width: host.clientWidth || window.innerWidth,
         height: host.clientHeight || window.innerHeight,
         forceLow,
+        shiftFor,
         isCancelled: () => cancelled,
         onContextLost: () => {
           teardown()
@@ -70,6 +74,7 @@ export default function BuildStoryCanvas({ onReady, onGone, onUnavailable, onRes
           scene = built
           canvas.dataset.quality = built.quality
           canvas.dataset.setupMs = built.stats.setupMs.toFixed(0)
+          canvas.dataset.drawCalls = String(built.stats.drawCalls)
           canvas.dataset.phases = JSON.stringify(built.stats.phases)
           const rect = host.getBoundingClientRect()
           if (rect.width > 0 && rect.height > 0) built.resize(rect.width, rect.height)

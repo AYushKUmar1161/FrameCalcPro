@@ -44,7 +44,7 @@ export function PlanTakeoffDepiction() {
 
       <svg
         viewBox="0 0 480 350"
-        className="block h-auto w-full rounded-xl border border-white/10 bg-[#0A0F18]"
+        className="block h-auto w-full rounded-xl border border-white/10 bg-[#0A0F18]/55"
         role="img"
         aria-label="A floor plan with three exterior walls traced in colour, a door and a window placed on the top wall, and a calibration line marking a known 40 foot dimension."
       >
@@ -169,7 +169,7 @@ export function TakeoffDepiction({ figures }: { figures: DemoFigures | null }) {
       <div className="-mx-1 overflow-x-auto px-1">
         <table className="w-full min-w-0 border-collapse text-left text-sm">
           <thead>
-            <tr className="border-b border-white/10 text-xs uppercase tracking-wider text-zinc-400">
+            <tr className="border-b border-white/10 text-xs uppercase tracking-wider text-zinc-200">
               <th scope="col" className="py-2 pr-3 font-semibold">Material</th>
               <th scope="col" className="py-2 pr-3 text-right font-semibold">
                 Qty<span className="hidden sm:inline"> with waste</span>
@@ -183,7 +183,7 @@ export function TakeoffDepiction({ figures }: { figures: DemoFigures | null }) {
               <tr key={line.id} className="border-b border-white/[0.06]">
                 <th scope="row" className="py-2.5 pr-3 font-medium text-zinc-100">
                   {line.material}
-                  {line.size && <span className="block text-sm font-normal text-zinc-400">{line.size}</span>}
+                  {line.size && <span className="block text-sm font-normal text-zinc-200">{line.size}</span>}
                 </th>
                 <td className={`py-2.5 pr-3 text-right text-zinc-200 ${MONO}`}>{formatNumber(line.quantityWithWaste)}</td>
                 <td className={`hidden py-2.5 pr-3 text-right sm:table-cell ${MONO}`}>
@@ -198,7 +198,7 @@ export function TakeoffDepiction({ figures }: { figures: DemoFigures | null }) {
           <tfoot>
             {more > 0 && (
               <tr>
-                <td colSpan={4} className="pt-2.5 text-sm text-zinc-400">
+                <td colSpan={4} className="pt-2.5 text-sm text-zinc-200">
                   and {more} more {more === 1 ? 'line' : 'lines'}
                 </td>
               </tr>
@@ -254,7 +254,7 @@ export function CutListDepiction({ figures }: { figures: DemoFigures | null }) {
                 </span>
               </div>
               <div
-                className="relative h-9 w-full overflow-hidden rounded-md border border-white/25 bg-[#0A0F18]"
+                className="relative h-9 w-full overflow-hidden rounded-md [text-shadow:none] border border-white/25 bg-[#0A0F18]"
                 aria-hidden="true"
               >
                 {layout.segments.map((segment, i) => (
@@ -295,7 +295,7 @@ export function CutListDepiction({ figures }: { figures: DemoFigures | null }) {
 
       {cut.shopping.length > 0 && (
         <div className="mt-5 border-t border-white/10 pt-4">
-          <p className="text-xs font-semibold uppercase tracking-wider text-zinc-400">Boards to buy, {cut.sizeLabel}</p>
+          <p className="text-xs font-semibold uppercase tracking-wider text-zinc-200">Boards to buy, {cut.sizeLabel}</p>
           <ul className="mt-2 flex flex-wrap gap-2">
             {cut.shopping.map((line) => (
               <li
@@ -308,121 +308,6 @@ export function CutListDepiction({ figures }: { figures: DemoFigures | null }) {
           </ul>
         </div>
       )}
-    </Depiction>
-  )
-}
-
-/* ────────────────────────────────────────────────────────────────────────────
- * 3D framing: schematic wall elevation with the framing members colour-coded.
- * ──────────────────────────────────────────────────────────────────────────── */
-
-const WALL = { left: 20, right: 460, top: 36, bottom: 224 }
-const STUD_W = 6
-const STUD_GAP = 27.5
-const DOOR = { left: 132, right: 187, head: 96 }
-const WINDOW = { left: 297, right: 379, head: 96, sill: 166 }
-
-const COLOR = {
-  stud: '#F6B970',
-  plate: '#7DD3FC',
-  header: '#86EFAC',
-  trimmer: '#FF8591',
-  cripple: '#C4B5FD',
-}
-
-const FRAMING_LEGEND: { label: string; color: string }[] = [
-  { label: 'Studs', color: COLOR.stud },
-  { label: 'Plates', color: COLOR.plate },
-  { label: 'Headers', color: COLOR.header },
-  { label: 'King and jack studs', color: COLOR.trimmer },
-  { label: 'Cripples and sill', color: COLOR.cripple },
-]
-
-export function FramingDepiction() {
-  const studTop = WALL.top + 16
-  const studBottom = WALL.bottom - 8
-  const studs: number[] = []
-  for (let x = WALL.left; x <= WALL.right - STUD_W + 0.1; x += STUD_GAP) studs.push(x)
-
-  const inOpening = (x: number, o: { left: number; right: number }): boolean =>
-    x + STUD_W > o.left - 12 && x < o.right + 12
-
-  return (
-    <Depiction
-      title="Framing members"
-      caption="Illustration of a framed wall with one door and one window. In the app the same members are drawn in an interactive 3D view you can orbit."
-    >
-      <svg
-        viewBox="0 0 480 250"
-        className="block h-auto w-full rounded-xl border border-white/10 bg-[#0A0F18]"
-        role="img"
-        aria-label="Elevation of a stud wall: a bottom plate, a double top plate, studs at regular spacing, and a door and a window each framed with king studs, jack studs, a header and cripples."
-      >
-        {/* Plates */}
-        <g fill={COLOR.plate} fillOpacity="0.9">
-          <rect x={WALL.left} y={WALL.top} width={WALL.right - WALL.left} height="7" rx="1" />
-          <rect x={WALL.left} y={WALL.top + 8.5} width={WALL.right - WALL.left} height="7" rx="1" />
-          <rect x={WALL.left} y={WALL.bottom - 7.5} width={DOOR.left - WALL.left} height="7.5" rx="1" />
-          <rect x={DOOR.right} y={WALL.bottom - 7.5} width={WALL.right - DOOR.right} height="7.5" rx="1" />
-        </g>
-
-        {/* Common studs, and cripples where a stud is interrupted by an opening */}
-        {studs.map((x) => {
-          if (inOpening(x, DOOR)) {
-            const inside = x > DOOR.left && x + STUD_W < DOOR.right
-            return inside ? (
-              <rect key={x} x={x} y={studTop} width={STUD_W} height={DOOR.head - 14 - studTop} fill={COLOR.cripple} />
-            ) : null
-          }
-          if (inOpening(x, WINDOW)) {
-            const inside = x > WINDOW.left && x + STUD_W < WINDOW.right
-            return inside ? (
-              <g key={x} fill={COLOR.cripple}>
-                <rect x={x} y={studTop} width={STUD_W} height={WINDOW.head - 12 - studTop} />
-                <rect x={x} y={WINDOW.sill + 6} width={STUD_W} height={studBottom - WINDOW.sill - 6} />
-              </g>
-            ) : null
-          }
-          return <rect key={x} x={x} y={studTop} width={STUD_W} height={studBottom - studTop} fill={COLOR.stud} />
-        })}
-
-        {/* Door: kings, jacks, header */}
-        <g fill={COLOR.trimmer}>
-          <rect x={DOOR.left - 12} y={studTop} width={STUD_W} height={studBottom - studTop} />
-          <rect x={DOOR.right + 6} y={studTop} width={STUD_W} height={studBottom - studTop} />
-          <rect x={DOOR.left - 6} y={DOOR.head} width={STUD_W} height={WALL.bottom - DOOR.head} />
-          <rect x={DOOR.right} y={DOOR.head} width={STUD_W} height={WALL.bottom - DOOR.head} />
-        </g>
-        <rect x={DOOR.left - 6} y={DOOR.head - 14} width={DOOR.right - DOOR.left + 12} height="14" rx="1" fill={COLOR.header} />
-
-        {/* Window: kings, jacks, header, sill */}
-        <g fill={COLOR.trimmer}>
-          <rect x={WINDOW.left - 12} y={studTop} width={STUD_W} height={studBottom - studTop} />
-          <rect x={WINDOW.right + 6} y={studTop} width={STUD_W} height={studBottom - studTop} />
-          <rect x={WINDOW.left - 6} y={WINDOW.head} width={STUD_W} height={studBottom - WINDOW.head} />
-          <rect x={WINDOW.right} y={WINDOW.head} width={STUD_W} height={studBottom - WINDOW.head} />
-        </g>
-        <rect x={WINDOW.left - 6} y={WINDOW.head - 12} width={WINDOW.right - WINDOW.left + 12} height="12" rx="1" fill={COLOR.header} />
-        <rect x={WINDOW.left} y={WINDOW.sill} width={WINDOW.right - WINDOW.left} height="6" rx="1" fill={COLOR.cripple} />
-
-        {/* Spacing dimension */}
-        <g stroke="#A1A1AA" strokeWidth="1" fill="none">
-          <path d={`M${WALL.left + 3} 14H${WALL.left + 3 + STUD_GAP}`} />
-          <path d={`M${WALL.left + 3} 9v10M${WALL.left + 3 + STUD_GAP} 9v10`} />
-        </g>
-        <text x={WALL.left + STUD_GAP + 12} y="19" fontSize="13" fontFamily="ui-monospace, monospace" fill="#D4D4D8">
-          on-centre spacing
-        </text>
-      </svg>
-
-      <ul className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm text-zinc-300">
-        {FRAMING_LEGEND.map((item) => (
-          <li key={item.label} className="flex items-center gap-2">
-            <span className="h-3 w-3 rounded-sm" style={{ background: item.color }} aria-hidden="true" />
-            {item.label}
-          </li>
-        ))}
-      </ul>
     </Depiction>
   )
 }

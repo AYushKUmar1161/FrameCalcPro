@@ -40,6 +40,8 @@ const StandaloneNotFoundPage = lazyNamed(
 )
 
 function RouteFallback() {
+  // the landing page already has its opening still painted behind the empty page
+  if (document.documentElement.classList.contains('landing-boot')) return null
   return (
     <div
       className="flex min-h-dvh items-center justify-center bg-[#FAF9F6]"

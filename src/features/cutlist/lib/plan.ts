@@ -6,7 +6,7 @@
 import { DEFAULT_STUD_LENGTH_FT, INCHES_PER_FOOT, MM_PER_INCH } from '../../../data/constants'
 import type { FramingEstimate } from '../../../types/estimate'
 import type { MaterialPrices, MeasurementSystem, Project } from '../../../types/project'
-import { boardPurchaseQty, roundTo } from '../../../utils/calculations'
+import { roundTo } from '../../../utils/calculations'
 import {
   DEFAULT_KERF_IN,
   DEFAULT_MIN_REUSABLE_OFFCUT_IN,
@@ -60,8 +60,6 @@ export interface CutListSettings {
   trimIn: number
   objective: Objective
   minReusableOffcutIn: number
-  /** Include sills and cripples the estimate does not count. */
-  includeUncounted: boolean
   stock: Record<LumberSize, StockRow[]>
   inventory: InventoryRow[]
 }
@@ -180,7 +178,6 @@ export function defaultCutListSettings(project: Project): CutListSettings {
     trimIn: 0,
     objective: 'waste',
     minReusableOffcutIn: metric ? 300 / MM_PER_INCH : DEFAULT_MIN_REUSABLE_OFFCUT_IN,
-    includeUncounted: true,
     stock,
     inventory: [],
   }
@@ -207,8 +204,6 @@ export function normalizeCutListSettings(stored: unknown, project: Project): Cut
     trimIn: finiteNonNegative(stored.trimIn, defaults.trimIn),
     objective: stored.objective === 'cost' ? 'cost' : 'waste',
     minReusableOffcutIn: finiteNonNegative(stored.minReusableOffcutIn, defaults.minReusableOffcutIn),
-    includeUncounted:
-      typeof stored.includeUncounted === 'boolean' ? stored.includeUncounted : defaults.includeUncounted,
     stock: defaults.stock,
     inventory: [],
   }
@@ -317,13 +312,8 @@ export interface NaivePlan {
   boards: number
   purchasedIn: number
   cost: number
-  /** Share of the purchased length not accounted for by estimate-counted pieces. */
+  /** Share of the purchased length not used by the pieces to cut. */
   wastePercent: number
-  /**
-   * True for metric projects: the estimator adds wall lengths as entered and
-   * divides by a board length in feet, so its board counts are not comparable.
-   */
-  unitCaveat: boolean
 }
 
 export interface PlanTotalsSummary {
@@ -357,7 +347,6 @@ export interface TicketLine {
   lengthIn: number
   openingName?: string
   quantity: number
-  inEstimate: boolean
 }
 
 export interface WallTicket {
@@ -415,9 +404,8 @@ function priceForLength(size: LumberSize, lengthIn: number, project: Project, se
 }
 
 /**
- * The purchase the estimate implies today: one 8 ft stud per stud, plates and
- * blocking as linear footage divided by the project's board length, headers as
- * linear footage divided by 8 ft boards. No waste allowance is added, so this
+ * The purchase the estimate implies: studs, sills and headers in the board lengths it
+ * chose, plates and blocking as linear footage divided by the project's board length. No waste allowance is added, so this
  * is the estimate's own best case. Priced with the same stock prices as the
  * optimized plan so the two are comparable.
  */
@@ -428,7 +416,6 @@ export function buildNaivePlan(
   countedPieceLengthIn: number,
 ): NaivePlan {
   const wallSize = getWallLumberSize(project.settings)
-  const studLengthIn = DEFAULT_STUD_LENGTH_FT * INCHES_PER_FOOT
   const boardLengthIn = project.settings.boardLength * INCHES_PER_FOOT
   const lines: NaiveLine[] = []
   const push = (label: string, size: LumberSize, boards: number, lengthIn: number) => {
@@ -436,19 +423,24 @@ export function buildNaivePlan(
     const unitPrice = priceForLength(size, lengthIn, project, settings)
     lines.push({ label, size, boards, boardLengthIn: lengthIn, unitPrice, cost: roundTo(boards * unitPrice, 2) })
   }
-  push('Studs', wallSize, estimate.studBreakdown.totalRequired, studLengthIn)
+  const { stock } = estimate.studBreakdown
+  for (const group of stock) {
+    const label = stock.length > 1 ? `Studs, ${group.stockLengthFt} ft` : 'Studs'
+    push(label, wallSize, group.boardsRequired, group.stockLengthFt * INCHES_PER_FOOT)
+  }
+  push('Window sills', wallSize, estimate.sills.boardsRequired, estimate.sills.stockLengthFt * INCHES_PER_FOOT)
   push('Plates', wallSize, estimate.plateBreakdown.totalBoardsRequired, boardLengthIn)
   push('Blocking', wallSize, estimate.blocking.boardsRequired, boardLengthIn)
   for (const header of estimate.headerBreakdowns) {
     const size = header.size.toLowerCase() as Exclude<LumberSize, 'custom'>
-    push(`${header.size} headers`, size, boardPurchaseQty(header.linearFeet, DEFAULT_STUD_LENGTH_FT), studLengthIn)
+    push(`${header.size} headers`, size, header.boardsRequired, header.stockLengthFt * INCHES_PER_FOOT)
   }
   const boards = lines.reduce((sum, line) => sum + line.boards, 0)
   const purchasedIn = lines.reduce((sum, line) => sum + line.boards * line.boardLengthIn, 0)
   const cost = roundTo(lines.reduce((sum, line) => sum + line.cost, 0), 2)
   const wastePercent =
     purchasedIn > 0 ? Math.max(0, ((purchasedIn - countedPieceLengthIn) / purchasedIn) * 100) : 0
-  return { lines, boards, purchasedIn, cost, wastePercent, unitCaveat: project.measurementSystem === 'metric' }
+  return { lines, boards, purchasedIn, cost, wastePercent }
 }
 
 function buildTickets(pieces: CutPiece[], project: Project): WallTicket[] {
@@ -466,7 +458,7 @@ function buildTickets(pieces: CutPiece[], project: Project): WallTicket[] {
     if (!wallPieces || wallPieces.length === 0) continue
     const lines = new Map<string, TicketLine>()
     for (const piece of wallPieces) {
-      const key = `${piece.size}|${piece.role}|${piece.lengthIn.toFixed(4)}|${piece.openingName ?? ''}|${piece.inEstimate}`
+      const key = `${piece.size}|${piece.role}|${piece.lengthIn.toFixed(4)}|${piece.openingName ?? ''}`
       const line = lines.get(key)
       if (line) line.quantity++
       else {
@@ -478,7 +470,6 @@ function buildTickets(pieces: CutPiece[], project: Project): WallTicket[] {
           lengthIn: piece.lengthIn,
           openingName: piece.openingName,
           quantity: 1,
-          inEstimate: piece.inEstimate,
         })
       }
     }
@@ -509,7 +500,7 @@ export function buildCutListPlan(
   const maxPlateLengthIn =
     longestWallStockIn - settings.trimIn > 0 ? longestWallStockIn - settings.trimIn : DEFAULT_MAX_PLATE_LENGTH_IN
 
-  const derived = derivePieces(project, { maxPlateLengthIn, includeUncounted: settings.includeUncounted })
+  const derived = derivePieces(project, { maxPlateLengthIn })
   const reconciliation = reconcileWithEstimate(derived.pieces, estimate, project)
 
   const bySize = new Map<LumberSize, CutPiece[]>()
@@ -616,16 +607,13 @@ export function buildCutListPlan(
   const bound = settings.objective === 'cost' ? totals.lowerBoundCost : totals.lowerBoundPurchasedIn
   totals.gapPercent = bound > 0 ? Math.max(0, ((achieved - bound) / bound) * 100) : achieved > 0 ? 100 : 0
 
-  const countedLengthIn = derived.pieces.reduce(
-    (sum, piece) => (piece.inEstimate ? sum + piece.lengthIn : sum),
-    0,
-  )
+  const pieceLengthIn = derived.pieces.reduce((sum, piece) => sum + piece.lengthIn, 0)
 
   return {
     sizes,
     shopping,
     totals,
-    naive: buildNaivePlan(project, estimate, settings, countedLengthIn),
+    naive: buildNaivePlan(project, estimate, settings, pieceLengthIn),
     reconciliation,
     notes: derived.notes,
     tickets: buildTickets(derived.pieces, project),
@@ -807,7 +795,6 @@ export function diffCutListSettings(settings: CutListSettings, project: Project)
     trimIn: settings.trimIn,
     objective: settings.objective,
     minReusableOffcutIn: settings.minReusableOffcutIn,
-    includeUncounted: settings.includeUncounted,
     stock,
     inventory: settings.inventory.map((row) => ({ ...row })),
   }

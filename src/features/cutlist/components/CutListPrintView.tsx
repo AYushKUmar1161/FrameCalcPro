@@ -52,7 +52,6 @@ function TicketChecklist({ ticket, system }: { ticket: WallTicket; system: Measu
             </td>
             <td>
               {ROLE_LABELS[line.role]}
-              {line.inEstimate ? '' : ' *'}
             </td>
             <td>{line.sizeLabel}</td>
             <td>{line.openingName ?? ''}</td>
@@ -73,7 +72,6 @@ export function CutListPrintView({ project, plan, settings, mode }: CutListPrint
   const system = project.measurementSystem
   const { totals } = plan
   const date = new Date().toLocaleDateString()
-  const anyUncounted = plan.tickets.some((ticket) => ticket.lines.some((line) => !line.inEstimate))
 
   if (mode === 'tickets') {
     return createPortal(
@@ -90,7 +88,6 @@ export function CutListPrintView({ project, plan, settings, mode }: CutListPrint
               </p>
             </header>
             <TicketChecklist ticket={ticket} system={system} />
-            {anyUncounted && <p style={{ fontSize: '8pt', marginTop: 6 }}>* Piece is not counted in the material estimate.</p>}
             <p className="cutlist-avoid-break" style={{ fontSize: '10pt', marginTop: 18 }}>
               Cut by: ______________________ &nbsp; Checked by: ______________________ &nbsp; Date: ______________
             </p>
@@ -205,7 +202,6 @@ export function CutListPrintView({ project, plan, settings, mode }: CutListPrint
             <TicketChecklist ticket={ticket} system={system} />
           </div>
         ))}
-        {anyUncounted && <p style={{ fontSize: '8pt' }}>* Piece is not counted in the material estimate.</p>}
 
         <div className="cutlist-avoid-break" style={{ marginTop: 14 }}>
           <h3 style={{ fontSize: '10pt', fontWeight: 700 }}>Assumptions and limits</h3>

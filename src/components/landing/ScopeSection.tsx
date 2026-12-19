@@ -1,10 +1,11 @@
 import { Check, Minus } from 'lucide-react'
-import { ANCHOR_OFFSET, CARD, CONTAINER, Eyebrow, H2, LEAD, SECTION_Y } from './ui'
+import { ANCHOR_OFFSET, CARD, COLUMN, Eyebrow, GAP, H2, LEAD, PANEL, SCENE_CONTAINER } from './ui'
 
 const DOES = [
   'Quantities for wall framing: studs, plates, headers, blocking, sheathing and fasteners, from the walls and openings you enter.',
   'A cost estimate from the unit prices you provide, with your waste allowance applied.',
   'A cut list and stock-board shopping list based on lengths, saw kerf and end trim.',
+  'A 3D view of the framing, for checking a takeoff. It is not a construction drawing.',
   'A written list of the assumptions behind each calculation, shown beside the results.',
 ]
 
@@ -17,8 +18,8 @@ const DOES_NOT = [
 
 export function ScopeSection() {
   return (
-    <section id="scope" aria-labelledby="scope-heading" className={`${ANCHOR_OFFSET} ${SECTION_Y}`}>
-      <div className={CONTAINER}>
+    <section aria-labelledby="scope-heading" className={SCENE_CONTAINER}>
+      <div id="scope" className={`${ANCHOR_OFFSET} ${GAP} ${COLUMN} ${PANEL}`}>
         <header className="max-w-3xl">
           <Eyebrow>Scope and limits</Eyebrow>
           <h2 id="scope-heading" className={`mt-3 ${H2}`}>
@@ -30,8 +31,8 @@ export function ScopeSection() {
           </p>
         </header>
 
-        <div className="mt-10 grid grid-cols-1 gap-5 md:grid-cols-2 sm:mt-12">
-          <div className={`${CARD} p-6`}>
+        <div className="mt-8 grid grid-cols-1 gap-4">
+          <div className={`${CARD} p-5`}>
             <h3 className="text-xl font-semibold text-white">What it does</h3>
             <ul className="mt-4 space-y-3">
               {DOES.map((item) => (
@@ -42,7 +43,7 @@ export function ScopeSection() {
               ))}
             </ul>
           </div>
-          <div className={`${CARD} p-6`}>
+          <div className={`${CARD} p-5`}>
             <h3 className="text-xl font-semibold text-white">What it does not do</h3>
             <ul className="mt-4 space-y-3">
               {DOES_NOT.map((item) => (

@@ -396,10 +396,6 @@ export function discardUnreadableBackup(): void {
   }
 }
 
-export function clearAllProjects(): void {
-  localStorage.removeItem(STORAGE_KEY)
-}
-
 // ---------------------------------------------------------------------------
 // Backup export / import
 // ---------------------------------------------------------------------------

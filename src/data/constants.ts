@@ -5,7 +5,6 @@ export const DEMO_PROJECT_ID = 'demo-house-project'
 
 export const INCHES_PER_FOOT = 12
 export const MM_PER_INCH = 25.4
-export const METERS_PER_INCH = 0.0254
 export const FEET_PER_METER = 3.28084
 
 export const SHEET_WIDTH_FT = 4
@@ -14,7 +13,6 @@ export const SHEET_AREA_SQ_FT = SHEET_WIDTH_FT * SHEET_HEIGHT_FT
 
 export const HEADER_ROUGH_OPENING_ALLOWANCE_IN = 3
 export const HEADER_LUMBER_PIECES = 2
-export const CORNER_STUDS_PER_INTERSECTION = 2
 export const END_STUDS_PER_WALL = 2
 
 export const FASTENER_STUD_LBS = 0.5
@@ -39,19 +37,6 @@ export const PROJECT_TYPES = [
   { value: 'garage', label: 'Garage' },
   { value: 'basement', label: 'Basement' },
   { value: 'shed', label: 'Shed' },
-  { value: 'custom', label: 'Custom' },
-] as const
-
-export const STUD_SPACING_OPTIONS = [
-  { value: '12', label: '12" O.C.' },
-  { value: '16', label: '16" O.C.' },
-  { value: '24', label: '24" O.C.' },
-  { value: 'custom', label: 'Custom' },
-] as const
-
-export const WALL_THICKNESS_OPTIONS = [
-  { value: '2x4', label: '2x4' },
-  { value: '2x6', label: '2x6' },
   { value: 'custom', label: 'Custom' },
 ] as const
 

@@ -11,7 +11,9 @@ import type {
   OpeningFramingDetail,
   PlateBreakdown,
   SheathingBreakdown,
+  SillBreakdown,
   StudBreakdown,
+  StudStock,
 } from '../types/estimate'
 import type {
   CornerType,
@@ -48,6 +50,14 @@ import {
   smallLengthToInches,
   sqFeetToDisplayArea,
 } from '../utils/units'
+import {
+  bestStockForPieces,
+  boardsForPieces,
+  computeOpeningGeometry,
+  getStudLengthIn,
+  openingQuantity,
+  stockLengthForFt,
+} from './openingFraming'
 
 function getStudSpacingInches(settings: FramingSettings): number {
   const spacing =
@@ -96,124 +106,140 @@ function calculateBaseStudsForWall(
   return (Math.ceil(spaces - 1e-6) || 0) + 1
 }
 
-function calculateCrippleStuds(
-  wallHeightIn: number,
-  openingBottomIn: number,
-  openingTopIn: number,
-  openingWidthIn: number,
-  studSpacingIn: number,
-  quantity: number,
-): { above: number; below: number } {
-  if (studSpacingIn <= 0 || quantity <= 0) {
-    return { above: 0, below: 0 }
-  }
-
-  const belowHeight = openingBottomIn
-  const aboveHeight = wallHeightIn - openingTopIn
-
-  let below = 0
-  let above = 0
-
-  if (belowHeight > studSpacingIn) {
-    below = Math.max(0, Math.ceil(openingWidthIn / studSpacingIn) - 1)
-  }
-
-  if (aboveHeight > studSpacingIn) {
-    above = Math.max(0, Math.ceil(openingWidthIn / studSpacingIn) - 1)
-  }
-
-  return {
-    below: below * quantity,
-    above: above * quantity,
-  }
+/** Stud and header prices are per 8 ft board; longer boards cost in proportion. */
+function proRata(pricePer8Ft: number, stockLengthFt: number): number {
+  return roundTo((pricePer8Ft * stockLengthFt) / DEFAULT_STUD_LENGTH_FT, 2)
 }
 
-function calculateCornerStuds(wallCount: number, cornerType?: CornerType): number {
+function cornerStudsPerWall(wallCount: number, cornerType?: CornerType): number {
   if (wallCount < 2) return 0
-  const perCorner = cornerType === '2-stud' ? 1 : cornerType === 'california' ? 2 : 3
-  return wallCount * perCorner
+  return cornerType === '2-stud' ? 1 : cornerType === 'california' ? 2 : 3
 }
 
-function calculateOpeningFraming(
-  openings: Opening[],
-  walls: Wall[],
-  system: Project['measurementSystem'],
-  studSpacingIn: number,
-): {
+interface OpeningFraming {
   details: OpeningFramingDetail[]
   doorKing: number
   doorJack: number
   windowKing: number
   windowJack: number
   crippleStuds: number
-} {
-  const wallMap = new Map(walls.map((w) => [w.id, w]))
-  let doorKing = 0
-  let doorJack = 0
-  let windowKing = 0
-  let windowJack = 0
-  let crippleStuds = 0
-  const details: OpeningFramingDetail[] = []
+  /** Full studs and short pieces each wall's openings add, for buying the right stock. */
+  byWall: Map<string, { studs: number; shortIn: number[] }>
+  sillsIn: number[]
+}
+
+function calculateOpeningFraming(
+  openings: Opening[],
+  project: Project,
+  studSpacingIn: number,
+): OpeningFraming {
+  const wallMap = new Map(project.walls.map((w) => [w.id, w]))
+  const result: OpeningFraming = {
+    details: [],
+    doorKing: 0,
+    doorJack: 0,
+    windowKing: 0,
+    windowJack: 0,
+    crippleStuds: 0,
+    byWall: new Map(),
+    sillsIn: [],
+  }
 
   for (const opening of openings) {
     const wall = wallMap.get(opening.wallId)
     if (!wall) continue
 
-    const widthIn = smallLengthToInches(opening.width, system)
-    const heightIn = smallLengthToInches(opening.height, system)
-    const wallHeightIn = lengthToInches(wall.height, system)
-
-    const roughWidth = widthIn + HEADER_ROUGH_OPENING_ALLOWANCE_IN
-    const roughHeight = heightIn + HEADER_ROUGH_OPENING_ALLOWANCE_IN
-
-    const kingStuds = 2 * opening.quantity
-    const jackStuds = 2 * opening.quantity
-
-    const openingBottom = 0
-    const openingTop = heightIn
-    const cripples = calculateCrippleStuds(
-      wallHeightIn,
-      openingBottom,
-      openingTop,
-      widthIn,
-      studSpacingIn,
-      opening.quantity,
-    )
-
-    const headerLengthFt =
-      (roughWidth / INCHES_PER_FOOT) * HEADER_LUMBER_PIECES * opening.quantity
+    const quantity = openingQuantity(opening)
+    const g = computeOpeningGeometry(opening, wall, project, studSpacingIn)
+    const kingStuds = 2 * quantity
+    const jackStuds = g.jackLengthIn > 0 ? 2 * quantity : 0
+    const cripplesAbove = g.cripplesAbove * quantity
+    const cripplesBelow = g.cripplesBelow * quantity
 
     if (opening.type === 'door') {
-      doorKing += kingStuds
-      doorJack += jackStuds
+      result.doorKing += kingStuds
+      result.doorJack += jackStuds
     } else {
-      windowKing += kingStuds
-      windowJack += jackStuds
-      crippleStuds += cripples.below + cripples.above
+      result.windowKing += kingStuds
+      result.windowJack += jackStuds
+      for (let i = 0; i < quantity; i++) result.sillsIn.push(g.sillLengthIn)
     }
+    result.crippleStuds += cripplesAbove + cripplesBelow
 
-    details.push({
+    const onWall = result.byWall.get(wall.id) ?? { studs: 0, shortIn: [] }
+    onWall.studs += kingStuds + jackStuds
+    for (let i = 0; i < cripplesAbove; i++) onWall.shortIn.push(g.crippleAboveLengthIn)
+    for (let i = 0; i < cripplesBelow; i++) onWall.shortIn.push(g.crippleBelowLengthIn)
+    result.byWall.set(wall.id, onWall)
+
+    const heightIn = smallLengthToInches(opening.height, project.measurementSystem)
+    result.details.push({
       openingId: opening.id,
       openingName: opening.name,
       openingType: opening.type,
-      roughOpeningWidth: roundTo(roughWidth, 1),
-      roughOpeningHeight: roundTo(roughHeight, 1),
+      roughOpeningWidth: roundTo(g.headerLengthIn, 1),
+      roughOpeningHeight: roundTo(heightIn + HEADER_ROUGH_OPENING_ALLOWANCE_IN, 1),
       kingStuds,
       jackStuds,
-      crippleStudsAbove: opening.type === 'window' ? cripples.above : 0,
-      crippleStudsBelow: opening.type === 'window' ? cripples.below : 0,
-      headerLength: roundTo(headerLengthFt, 2),
+      crippleStudsAbove: cripplesAbove,
+      crippleStudsBelow: cripplesBelow,
+      headerLength: roundTo((g.headerLengthIn / INCHES_PER_FOOT) * HEADER_LUMBER_PIECES * quantity, 2),
       headerSize: opening.headerSize.toUpperCase(),
     })
   }
 
+  return result
+}
+
+/**
+ * Groups studs by the stock length each wall's height needs. Cripples are short, so they
+ * are cut several to a stud instead of being bought one stud each.
+ */
+function calculateStudStock(
+  project: Project,
+  openingFraming: OpeningFraming,
+  studSpacingIn: number,
+  additionalStuds: number,
+  wastePercent: number,
+): StudStock[] {
+  const { walls, settings, measurementSystem: system } = project
+  const perWall = END_STUDS_PER_WALL + cornerStudsPerWall(walls.length, settings.cornerType)
+  const groups = new Map<number, { studs: number; shortIn: number[] }>()
+  const group = (stockFt: number) => {
+    const existing = groups.get(stockFt) ?? { studs: 0, shortIn: [] }
+    groups.set(stockFt, existing)
+    return existing
+  }
+  const stockOf = (wall: Wall): number =>
+    stockLengthForFt(getStudLengthIn(lengthToInches(wall.height, system), settings))
+
+  for (const wall of walls) {
+    const target = group(stockOf(wall))
+    const atOpenings = openingFraming.byWall.get(wall.id)
+    target.studs +=
+      calculateBaseStudsForWall(lengthToInches(wall.length, system), studSpacingIn) +
+      perWall +
+      (atOpenings?.studs ?? 0)
+    if (atOpenings) target.shortIn.push(...atOpenings.shortIn)
+  }
+  if (additionalStuds > 0) {
+    group(walls.length > 0 ? Math.max(...walls.map(stockOf)) : DEFAULT_STUD_LENGTH_FT).studs += additionalStuds
+  }
+
+  return [...groups]
+    .map(([stockLengthFt, { studs, shortIn }]) => {
+      const boardsRequired = Math.max(0, studs + boardsForPieces(shortIn, stockLengthFt))
+      return { stockLengthFt, boardsRequired, boardsWithWaste: applyWaste(boardsRequired, wastePercent) }
+    })
+    .sort((a, b) => b.boardsRequired - a.boardsRequired || a.stockLengthFt - b.stockLengthFt)
+}
+
+function calculateSills(sillsIn: number[], wastePercent: number): SillBreakdown {
+  const feet = sillsIn.reduce((sum, length) => sum + length, 0) / INCHES_PER_FOOT
   return {
-    details,
-    doorKing,
-    doorJack,
-    windowKing,
-    windowJack,
-    crippleStuds,
+    pieces: sillsIn.length,
+    linearFeet: roundTo(feet, 2),
+    ...bestStockForPieces(sillsIn, wastePercent),
   }
 }
 
@@ -223,45 +249,31 @@ function calculateHeaders(
   prices: MaterialPrices,
   wastePercent: number,
 ): HeaderBreakdown[] {
-  const headerMap = new Map<
-    string,
-    { quantity: number; linearFeet: number; unitCost: number }
-  >()
+  const headerMap = new Map<HeaderSize, { quantity: number; piecesIn: number[] }>()
 
   for (const opening of openings) {
-    const widthIn = smallLengthToInches(opening.width, system)
-    const roughWidth = widthIn + HEADER_ROUGH_OPENING_ALLOWANCE_IN
-    const headerLengthFt =
-      (roughWidth / INCHES_PER_FOOT) * HEADER_LUMBER_PIECES
-
-    const sizeKey = opening.headerSize
-    const priceKey = getHeaderPriceKey(sizeKey)
-    const existing = headerMap.get(sizeKey) ?? {
-      quantity: 0,
-      linearFeet: 0,
-      unitCost: prices[priceKey],
-    }
-
-    existing.quantity += opening.quantity
-    existing.linearFeet += headerLengthFt * opening.quantity
-    headerMap.set(sizeKey, existing)
+    const quantity = openingQuantity(opening)
+    const pieceIn = smallLengthToInches(opening.width, system) + HEADER_ROUGH_OPENING_ALLOWANCE_IN
+    const existing = headerMap.get(opening.headerSize) ?? { quantity: 0, piecesIn: [] }
+    existing.quantity += quantity
+    for (let i = 0; i < quantity * HEADER_LUMBER_PIECES; i++) existing.piecesIn.push(pieceIn)
+    headerMap.set(opening.headerSize, existing)
   }
 
-  return Array.from(headerMap.entries()).map(([size, data]) => {
-    const linearFeetWithWaste = applyWaste(data.linearFeet, wastePercent)
+  return Array.from(headerMap.entries()).map(([size, { quantity, piecesIn }]) => {
+    const linearFeet = piecesIn.reduce((sum, length) => sum + length, 0) / INCHES_PER_FOOT
+    const { stockLengthFt, boardsRequired, boardsWithWaste } = bestStockForPieces(piecesIn, wastePercent)
+    const unitCost = proRata(prices[getHeaderPriceKey(size)], stockLengthFt)
     return {
       size: size.toUpperCase(),
-      quantity: data.quantity,
-      linearFeet: roundTo(data.linearFeet, 2),
-      linearFeetWithWaste: roundTo(linearFeetWithWaste, 2),
-      boardsRequired: boardPurchaseQty(data.linearFeet, DEFAULT_STUD_LENGTH_FT),
-      boardsWithWaste: boardPurchaseQty(linearFeetWithWaste, DEFAULT_STUD_LENGTH_FT),
-      unitCost: data.unitCost,
-      totalCost: roundTo(
-        boardPurchaseQty(linearFeetWithWaste, DEFAULT_STUD_LENGTH_FT) *
-          data.unitCost,
-        2,
-      ),
+      quantity,
+      linearFeet: roundTo(linearFeet, 2),
+      linearFeetWithWaste: roundTo(linearFeet * (1 + wastePercent / 100), 2),
+      stockLengthFt,
+      boardsRequired,
+      boardsWithWaste,
+      unitCost,
+      totalCost: roundTo(boardsWithWaste * unitCost, 2),
     }
   })
 }
@@ -308,6 +320,7 @@ function buildMaterialLines(
   headerBreakdowns: HeaderBreakdown[],
   sheathing: SheathingBreakdown | null,
   blocking: BlockingBreakdown,
+  sills: SillBreakdown,
   fasteners: FastenerBreakdown,
   wastePercent: number,
   totalWallLengthFt: number,
@@ -320,17 +333,24 @@ function buildMaterialLines(
   const plateUnitCost = prices[plateKey]
 
   const lines: MaterialLine[] = [
-    {
-      id: 'line-studs',
-      category: 'Framing',
-      material: 'Wall Studs',
-      size: getWallThicknessLabel(settings),
-      quantity: studBreakdown.totalRequired,
-      quantityWithWaste: studBreakdown.totalWithWaste,
-      linearFeet: studBreakdown.totalRequired * DEFAULT_STUD_LENGTH_FT,
-      unitCost: studUnitCost,
-      totalCost: roundTo(studBreakdown.totalWithWaste * studUnitCost, 2),
-    },
+    ...studBreakdown.stock.map((stock, index): MaterialLine => {
+      const unitCost = proRata(studUnitCost, stock.stockLengthFt)
+      return {
+        // the main group keeps the plain id, so edits saved against it still apply
+        id: index === 0 ? 'line-studs' : `line-studs-${stock.stockLengthFt}ft`,
+        category: 'Framing',
+        material: 'Wall Studs',
+        size:
+          studBreakdown.stock.length === 1 && stock.stockLengthFt === DEFAULT_STUD_LENGTH_FT
+            ? getWallThicknessLabel(settings)
+            : `${getWallThicknessLabel(settings)} × ${stock.stockLengthFt} ft`,
+        quantity: stock.boardsRequired,
+        quantityWithWaste: stock.boardsWithWaste,
+        linearFeet: stock.boardsRequired * stock.stockLengthFt,
+        unitCost,
+        totalCost: roundTo(stock.boardsWithWaste * unitCost, 2),
+      }
+    }),
     {
       id: 'line-plate-bottom',
       category: 'Plates',
@@ -369,6 +389,21 @@ function buildMaterialLines(
     },
   ]
 
+  if (sills.pieces > 0) {
+    const unitCost = proRata(studUnitCost, sills.stockLengthFt)
+    lines.push({
+      id: 'line-sills',
+      category: 'Framing',
+      material: `Window Sills (${sills.pieces})`,
+      size: `${getWallThicknessLabel(settings)} × ${sills.stockLengthFt} ft`,
+      quantity: sills.boardsRequired,
+      quantityWithWaste: sills.boardsWithWaste,
+      linearFeet: sills.linearFeet,
+      unitCost,
+      totalCost: roundTo(sills.boardsWithWaste * unitCost, 2),
+    })
+  }
+
   if (blocking.boardsRequired > 0) {
     lines.push({
       id: 'line-blocking',
@@ -405,9 +440,8 @@ function buildMaterialLines(
     lines.push({
       id: `line-header-${header.size.toLowerCase()}`,
       category: 'Headers',
-      // Header stock is bought as 8 ft boards; the opening count is in the name.
       material: `Header Lumber (${header.quantity} opening${header.quantity === 1 ? '' : 's'})`,
-      size: `${header.size} × ${DEFAULT_STUD_LENGTH_FT} ft`,
+      size: `${header.size} × ${header.stockLengthFt} ft`,
       quantity: header.boardsRequired,
       quantityWithWaste: header.boardsWithWaste,
       linearFeet: header.linearFeet,
@@ -492,9 +526,8 @@ function buildAssumptions(
     wallThickness: getWallThicknessLabel(settings),
     topPlate: settings.topPlate === 'double' ? 'Double top plate' : 'Single top plate',
     wastePercent: `${settings.wastePercent}%`,
-    standardStudLength: metric
-      ? `${formatBoardLength(DEFAULT_STUD_LENGTH_FT, system)} (${DEFAULT_STUD_LENGTH_FT} ft) — one stud per position; price taller studs accordingly`
-      : `${DEFAULT_STUD_LENGTH_FT} ft — one stud per position; price taller studs accordingly`,
+    standardStudLength:
+      'Bought in the shortest standard length that covers each wall height, priced in proportion to the 8 ft stud price',
     standardBoardLength: metric
       ? `${formatBoardLength(settings.boardLength, system)} (${settings.boardLength} ft)`
       : `${settings.boardLength} ft`,
@@ -502,12 +535,12 @@ function buildAssumptions(
       ? '1220 mm × 2440 mm (4 ft × 8 ft, 2.97 sq m per sheet)'
       : '4 ft × 8 ft (32 sq ft per sheet)',
     headerConstruction:
-      '2 lumber pieces + plywood spacer per header (standard header assembly)',
+      '2 lumber pieces + plywood spacer per header, each cut from a single board; spacers are not in the material list',
     cornerFraming: cornerLabel,
     blocking: blockingLabel,
     fastenerEstimation: `${FASTENER_STUD_LBS} lb per stud + ${FASTENER_PLATE_LBS_PER_FT} lb per linear foot of plate`,
     baseStudFormula:
-      'ceil(wall length ÷ stud spacing) + 1 per wall, plus end, corner, king, jack, and cripple studs',
+      'ceil(wall length ÷ stud spacing) + 1 per wall, plus end, corner, king and jack studs; cripples above headers and below sills are cut several to a stud',
     roughOpeningAllowance: metric
       ? `${formatSmallLength(HEADER_ROUGH_OPENING_ALLOWANCE_IN, system)} (${HEADER_ROUGH_OPENING_ALLOWANCE_IN}") added to opening width and height for the rough opening`
       : `${HEADER_ROUGH_OPENING_ALLOWANCE_IN}" added to opening width and height for the rough opening`,
@@ -547,15 +580,12 @@ export function calculateFramingEstimate(project: Project): FramingEstimate {
   }
 
   const endStuds = walls.length * END_STUDS_PER_WALL
-  const cornerStuds = calculateCornerStuds(walls.length, settings.cornerType)
+  const cornerStuds = walls.length * cornerStudsPerWall(walls.length, settings.cornerType)
   const additionalStuds = safeNumber(settings.additionalStuds ?? 0, 0)
 
-  const openingFraming = calculateOpeningFraming(
-    openings,
-    walls,
-    system,
-    studSpacingIn,
-  )
+  const openingFraming = calculateOpeningFraming(openings, project, studSpacingIn)
+  const studStock = calculateStudStock(project, openingFraming, studSpacingIn, additionalStuds, wastePercent)
+  const sills = calculateSills(openingFraming.sillsIn, wastePercent)
 
   const totalRequired = Math.max(
     0,
@@ -581,7 +611,9 @@ export function calculateFramingEstimate(project: Project): FramingEstimate {
     crippleStuds: openingFraming.crippleStuds,
     additionalStuds,
     totalRequired,
-    totalWithWaste: applyWaste(totalRequired, wastePercent),
+    stock: studStock,
+    toBuy: studStock.reduce((sum, stock) => sum + stock.boardsRequired, 0),
+    totalWithWaste: studStock.reduce((sum, stock) => sum + stock.boardsWithWaste, 0),
   }
 
   const topMultiplier = settings.topPlate === 'double' ? 2 : 1
@@ -667,6 +699,7 @@ export function calculateFramingEstimate(project: Project): FramingEstimate {
     headerBreakdowns,
     sheathing,
     blocking,
+    sills,
     fasteners,
     wastePercent,
     totalWallLengthFt,
@@ -709,6 +742,7 @@ export function calculateFramingEstimate(project: Project): FramingEstimate {
     openingDetails: openingFraming.details,
     sheathing,
     blocking,
+    sills,
     fasteners,
     materialLines,
     geometry,

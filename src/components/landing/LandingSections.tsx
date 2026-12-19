@@ -3,7 +3,7 @@ import { HowItWorksSection } from './HowItWorksSection'
 import { ScopeSection } from './ScopeSection'
 import { LandingCtaSection } from './LandingCtaSection'
 
-/** Everything below the build story; loaded as one lazy chunk. */
+/** Everything below the hero; loaded as one lazy chunk. */
 export default function LandingSections() {
   return (
     <>

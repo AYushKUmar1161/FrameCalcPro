@@ -100,17 +100,6 @@ export const PROPERTY_TYPES_REGISTRY: Record<PropertyTypeId, PropertyTypeConfig>
 
 export const PROPERTY_TYPES_LIST = Object.values(PROPERTY_TYPES_REGISTRY)
 
-export const PROPERTY_TYPES = PROPERTY_TYPES_LIST.map((item) => ({
-  id: item.id,
-  title: item.name,
-  name: item.name,
-  subtitle: item.subtitle,
-  description: item.description,
-  badge: item.badge,
-}))
-
-export const DEFAULT_PROPERTY_TYPE: PropertyTypeId = 'residential'
-
 export function getPropertyTypeConfig(id: string): PropertyTypeConfig {
   return PROPERTY_TYPES_REGISTRY[id as PropertyTypeId] || PROPERTY_TYPES_REGISTRY.residential
 }

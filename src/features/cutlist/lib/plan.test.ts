@@ -25,7 +25,6 @@ describe('cut list plan: demo project (measured, not estimated)', () => {
   it('reconciles with the estimate', () => {
     expect(plan.reconciliation.matches).toBe(true)
     expect(plan.reconciliation.studPieces).toBe(estimate.studBreakdown.totalRequired)
-    expect(plan.reconciliation.uncountedPieces).toBe(10)
     expect(plan.hasErrors).toBe(false)
   })
 
@@ -69,28 +68,20 @@ describe('cut list plan: demo project (measured, not estimated)', () => {
   })
 
   it('computes the naive plan the estimate implies', () => {
-    // 150 studs @ 8 ft, 420 LF plate / 10 ft, 140 LF blocking / 10 ft, 2 + 2 header boards.
+    // 148 studs and a sill board @ 8 ft, 420 LF plate / 10 ft, 140 LF blocking / 10 ft,
+    // 2x8 headers from two 8 ft boards, 2x6 headers from two 10 ft boards.
     expect(plan.naive.lines.map((l) => [l.label, l.boards, l.boardLengthIn])).toEqual([
-      ['Studs', 150, 96],
+      ['Studs', 148, 96],
+      ['Window sills', 1, 96],
       ['Plates', 42, 120],
       ['Blocking', 14, 120],
       ['2X8 headers', 2, 96],
-      ['2X6 headers', 2, 96],
+      ['2X6 headers', 2, 120],
     ])
-    expect(plan.naive.boards).toBe(210)
-    expect(plan.naive.purchasedIn).toBe(21504) // 1,792 LF
-    expect(plan.naive.cost).toBe(79520)
-    expect(plan.naive.wastePercent).toBeCloseTo(6.017, 2)
-    expect(plan.naive.unitCaveat).toBe(false)
-  })
-
-  it('without the uncounted pieces: 116 boards', () => {
-    const counted = buildCutListPlan(demoProject, estimate, { ...settings, includeUncounted: false })
-    expect(counted.totals.pieces).toBe(294)
-    expect(counted.totals.boards).toBe(116)
-    expect(counted.totals.purchasedIn).toBe(20856)
-    expect(counted.totals.wastePercent).toBeCloseTo(3.097, 2)
-    expect(counted.totals.cost).toBe(77065)
+    expect(plan.naive.boards).toBe(209)
+    expect(plan.naive.purchasedIn).toBe(21456) // 1,788 LF
+    expect(plan.naive.cost).toBe(79440)
+    expect(plan.naive.wastePercent).toBeCloseTo(4.824, 2)
   })
 
   it('builds a cut ticket per wall that adds up to the piece list', () => {
@@ -214,7 +205,6 @@ describe('cut list plan: settings', () => {
         kerfIn: 0.25,
         trimIn: -4,
         objective: 'cost',
-        includeUncounted: false,
         stock: { '2x4': [{ lengthIn: 96, enabled: false, price: 999 }, { lengthIn: 5, price: 1 }], lvl: 'x' },
       },
       demoProject,
@@ -222,7 +212,6 @@ describe('cut list plan: settings', () => {
     expect(restored.kerfIn).toBe(0.25)
     expect(restored.trimIn).toBe(0)
     expect(restored.objective).toBe('cost')
-    expect(restored.includeUncounted).toBe(false)
     expect(restored.stock['2x4'][0]).toEqual({ lengthIn: 96, enabled: false, price: 999 })
     expect(restored.stock['2x4'][1]).toEqual(defaults.stock['2x4'][1])
     expect(restored.stock.lvl).toEqual(defaults.stock.lvl)
@@ -259,7 +248,6 @@ describe('cut list plan: settings', () => {
     const plan = buildCutListPlan(project, calculateFramingEstimate(project), settings)
     expect(plan.hasErrors).toBe(false)
     expect(plan.reconciliation.matches).toBe(true)
-    expect(plan.naive.unitCaveat).toBe(true)
     // The 4.8 m wall's plates are exactly one 4.8 m board each: no waste, no error.
     const fullBoards = plan.sizes[0].boards.filter(
       (b) => b.cuts.length === 1 && b.cuts[0].wallId === 'b' && b.cuts[0].role !== 'common-stud',

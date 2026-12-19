@@ -1,4 +1,4 @@
-import { ANCHOR_OFFSET, CARD, CONTAINER, Eyebrow, H2, LEAD, SECTION_Y } from './ui'
+import { ANCHOR_OFFSET, CARD, COLUMN, Eyebrow, GAP, H2, LEAD, PANEL, SCENE_CONTAINER } from './ui'
 
 const STEPS = [
   {
@@ -11,18 +11,17 @@ const STEPS = [
   },
   {
     title: 'Review, cut and export',
-    text: 'Check the material list and the estimated cost, generate the cut list, look at the frame in 3D, and export to PDF or CSV.',
+    text: 'Check the material list and the estimated cost, generate the cut list, and export to PDF or CSV.',
   },
 ]
 
 export function HowItWorksSection() {
   return (
     <section
-      id="how-it-works"
       aria-labelledby="how-heading"
-      className={`${ANCHOR_OFFSET} ${SECTION_Y} border-y border-white/10 bg-[#0A0F18]`}
+      className={SCENE_CONTAINER}
     >
-      <div className={CONTAINER}>
+      <div id="how-it-works" className={`${ANCHOR_OFFSET} ${GAP} ${COLUMN} ${PANEL}`}>
         <header className="max-w-3xl">
           <Eyebrow>How it works</Eyebrow>
           <h2 id="how-heading" className={`mt-3 ${H2}`}>
@@ -34,15 +33,15 @@ export function HowItWorksSection() {
           </p>
         </header>
 
-        <ol className="mt-10 grid grid-cols-1 gap-5 md:grid-cols-3 sm:mt-12">
+        <ol className="mt-8 grid grid-cols-1 gap-4">
           {STEPS.map((step, i) => (
-            <li key={step.title} className={`${CARD} p-6`}>
+            <li key={step.title} className={`${CARD} p-5`}>
               <p className="font-mono text-sm font-semibold tracking-[0.14em] text-marigold-400">
                 <span className="sr-only">Step </span>
                 {String(i + 1).padStart(2, '0')}
               </p>
               <h3 className="mt-3 text-xl font-semibold leading-snug text-white">{step.title}</h3>
-              <p className="mt-2 text-base leading-relaxed text-zinc-300">{step.text}</p>
+              <p className="mt-2 text-base leading-relaxed text-zinc-100">{step.text}</p>
             </li>
           ))}
         </ol>

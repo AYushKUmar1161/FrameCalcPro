@@ -109,10 +109,10 @@ export function LandingNavbar() {
     <header
       ref={headerRef}
       className={`sticky top-0 z-50 h-16 w-full border-b transition-colors duration-200 ${
-        scrolled || open ? 'border-white/10 bg-[#080C14]' : 'border-transparent bg-[#080C14]/85 backdrop-blur-md'
+        scrolled || open ? 'border-white/10 bg-[#080C14]' : 'border-transparent bg-transparent'
       }`}
     >
-      <div className="mx-auto flex h-full w-full max-w-6xl items-center justify-between gap-4 px-5 sm:px-8">
+      <div className="mx-auto flex h-full w-full max-w-[88rem] items-center justify-between gap-4 px-4 sm:px-8 lg:px-12">
         <div className="flex [&>a]:min-h-11">
           <BrandLogo to="/" theme="dark" size="md" showSubtitle={false} />
         </div>

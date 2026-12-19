@@ -1,5 +1,5 @@
 import { MM_PER_INCH } from '../../../data/constants'
-import { distance, lerpPoint, projectPointOnSegment } from './geometry'
+import { distance, projectPointOnSegment } from './geometry'
 import { pixelsToInches } from './scale'
 import type {
   NodeRef,
@@ -82,16 +82,6 @@ export function setWallLengthOverride(
       return lengthIn !== null && lengthIn > 0 ? { ...rest, lengthOverrideIn: lengthIn } : rest
     }),
   }
-}
-
-/** Centre point of an opening in plan pixels. */
-export function openingCenterPoint(
-  nodes: ReadonlyMap<string, PlanNode>,
-  wall: TakeoffWall,
-  opening: TakeoffOpening,
-): Point | null {
-  const ends = wallEndpoints(nodes, wall)
-  return ends ? lerpPoint(ends[0], ends[1], opening.t) : null
 }
 
 function wallBetween(doc: TakeoffDoc, a: string, b: string): TakeoffWall | undefined {

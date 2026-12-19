@@ -75,7 +75,6 @@ export function generateCutListCsv(project: Project, plan: CutListPlan, settings
       'Cut Length (in)',
       'Wall',
       'Opening',
-      'Counted in Estimate',
       'Board Offcut (in)',
       'Offcut Reusable',
     ]),
@@ -96,7 +95,6 @@ export function generateCutListCsv(project: Project, plan: CutListPlan, settings
             formatNumber(cut.lengthIn, 4),
             cut.wallName,
             cut.openingName ?? '',
-            cut.inEstimate ? 'yes' : 'no',
             formatNumber(board.offcutIn, 4),
             board.offcutReusable ? 'yes' : 'no',
           ]),
@@ -410,7 +408,7 @@ export function buildCutListPdf(project: Project, plan: CutListPlan, settings: C
           '',
           String(line.quantity),
           formatCutLength(line.lengthIn, system),
-          `${ROLE_LABELS[line.role]}${line.inEstimate ? '' : ' *'}`,
+          ROLE_LABELS[line.role],
           line.sizeLabel,
           pdfText(line.openingName ?? '-'),
         ]),
@@ -438,7 +436,6 @@ export function buildCutListPdf(project: Project, plan: CutListPlan, settings: C
       doc.addPage()
       y = 18
     }
-    doc.text('* Piece is not counted in the material estimate.', 14, y + 2)
     y += 8
   }
 

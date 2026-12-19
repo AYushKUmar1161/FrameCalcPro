@@ -6,59 +6,18 @@
 
 export interface BuildStage {
   id: string
-  /** Short label used on the progress rail. */
+  /** Short name of the stage. */
   label: string
-  /** Main (upright serif) title line. */
-  title: string
-  /** Italic accent line. */
-  accent: string
-  /** One sentence tying the stage to what the estimator does. */
-  caption: string
 }
 
+/** The six equal stages of the build timeline. Stages 0 and 5 place nothing. */
 export const BUILD_STAGES: readonly BuildStage[] = [
-  {
-    id: 'site',
-    label: 'Site',
-    title: 'Before the first log,',
-    accent: 'a clearing and a plan.',
-    caption: 'Start a project from a plan takeoff, or enter your wall dimensions directly.',
-  },
-  {
-    id: 'foundation',
-    label: 'Foundation',
-    title: 'A level start',
-    accent: 'carries everything above it.',
-    caption: 'Top and bottom plates are counted for every wall you add to the project.',
-  },
-  {
-    id: 'walls',
-    label: 'Walls',
-    title: 'Course by course,',
-    accent: 'the walls come up.',
-    caption: 'Stud counts follow your wall lengths and spacing, with the assumptions listed beside the result.',
-  },
-  {
-    id: 'roof',
-    label: 'Roof',
-    title: 'Openings framed,',
-    accent: 'the roof closes in.',
-    caption: 'Headers and opening framing are worked out per door and window, and sheathing joins the material list.',
-  },
-  {
-    id: 'finish',
-    label: 'Finish',
-    title: 'Every piece',
-    accent: 'cut to length.',
-    caption: 'The cut list turns the estimate into pieces and lengths you can take to the saw.',
-  },
-  {
-    id: 'home',
-    label: 'Home',
-    title: 'Lights on.',
-    accent: 'The numbers are done too.',
-    caption: 'Review materials and estimated cost in one place, then export the estimate.',
-  },
+  { id: 'site', label: 'Site' },
+  { id: 'foundation', label: 'Foundation' },
+  { id: 'walls', label: 'Walls' },
+  { id: 'roof', label: 'Roof' },
+  { id: 'finish', label: 'Finish' },
+  { id: 'home', label: 'Home' },
 ] as const
 
 export const STAGE_COUNT = BUILD_STAGES.length
@@ -77,8 +36,6 @@ export interface StagePosition {
   local: number
 }
 
-/** Start of a stage on the 0..1 scroll timeline. */
-export const stageStart = (index: number, count = STAGE_COUNT): number => index / count
 
 /** Maps overall progress to the active stage and the local progress within it. */
 export function stageAt(progress: number, count = STAGE_COUNT): StagePosition {
@@ -129,4 +86,84 @@ export function scrollProgress(wrapperTop: number, wrapperHeight: number, viewpo
   const travel = wrapperHeight - viewportHeight
   if (travel <= 0) return 0
   return clamp01(-wrapperTop / travel)
+}
+
+/** One point of the page-to-scene mapping: at this page progress the scene shows this build progress. */
+export interface ProgressAnchor {
+  page: number
+  scene: number
+}
+
+/**
+ * Where each landing page section sits on the build timeline. `edge` says which point
+ * of the section is meant: its centre passing the middle of the viewport, or its end.
+ * Opening: the empty clearing behind the hero. Foundation with Plan Takeoff, walls with
+ * the material takeoff, roof with the cut list, joinery with the 3D view, golden hour
+ * over "how it works" and the scope note, dusk and lit windows at the final call to action.
+ */
+export const SECTION_TIMING: readonly { id: string; edge: 'centre' | 'end'; scene: number }[] = [
+  { id: 'top', edge: 'end', scene: 0.14 },
+  { id: 'features', edge: 'centre', scene: 0.19 },
+  { id: 'plan-takeoff', edge: 'centre', scene: 0.27 },
+  { id: 'material-takeoff', edge: 'centre', scene: 0.43 },
+  { id: 'cut-list', edge: 'centre', scene: 0.6 },
+  { id: 'model-3d', edge: 'centre', scene: 0.76 },
+  { id: 'how-it-works', edge: 'centre', scene: 0.85 },
+  { id: 'scope', edge: 'centre', scene: 0.92 },
+  { id: 'get-started', edge: 'centre', scene: 0.985 },
+]
+
+/**
+ * Turns measured anchors into a strictly usable mapping: starts at (0, 0), ends at
+ * (1, 1), sorted by page progress, and never running backwards in either axis.
+ */
+export function normalizeAnchors(anchors: readonly ProgressAnchor[]): ProgressAnchor[] {
+  const sorted = anchors
+    .filter((a) => Number.isFinite(a.page) && Number.isFinite(a.scene))
+    .map((a) => ({ page: clamp01(a.page), scene: clamp01(a.scene) }))
+    .sort((a, b) => a.page - b.page || a.scene - b.scene)
+  const out: ProgressAnchor[] = [{ page: 0, scene: 0 }]
+  for (const anchor of sorted) {
+    const last = out[out.length - 1]
+    if (anchor.page <= last.page) {
+      // two sections at the same place: keep the later point of the build
+      if (anchor.page > 0 && anchor.page < 1) last.scene = Math.max(last.scene, anchor.scene)
+      continue
+    }
+    if (anchor.page >= 1) break
+    out.push({ page: anchor.page, scene: Math.max(last.scene, anchor.scene) })
+  }
+  out.push({ page: 1, scene: 1 })
+  return out
+}
+
+/**
+ * Maps page scroll progress to build progress through normalized anchors, linearly
+ * between them. Pure and monotonic, so scrolling back replays the same frames.
+ */
+export function remapProgress(page: number, anchors: readonly ProgressAnchor[]): number {
+  const p = clamp01(page)
+  if (anchors.length < 2) return p
+  let i = 0
+  while (i < anchors.length - 2 && p > anchors[i + 1].page) i++
+  const a = anchors[i]
+  const b = anchors[i + 1]
+  const span = b.page - a.page
+  if (span <= 0) return b.scene
+  return a.scene + (b.scene - a.scene) * clamp01((p - a.page) / span)
+}
+
+/** Inverse of {@link remapProgress}: the page progress at which a build progress is first reached. */
+export function pageProgressFor(scene: number, anchors: readonly ProgressAnchor[]): number {
+  const s = clamp01(scene)
+  if (anchors.length < 2) return s
+  for (let i = 0; i < anchors.length - 1; i++) {
+    const a = anchors[i]
+    const b = anchors[i + 1]
+    if (s <= b.scene) {
+      const span = b.scene - a.scene
+      return span <= 0 ? a.page : a.page + (b.page - a.page) * clamp01((s - a.scene) / span)
+    }
+  }
+  return 1
 }

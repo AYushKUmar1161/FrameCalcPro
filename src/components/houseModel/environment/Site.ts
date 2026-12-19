@@ -144,8 +144,10 @@ function buildTerrainGeometry(): THREE.BufferGeometry {
   return geo
 }
 
-function buildMaskTexture(): THREE.DataTexture {
-  const size = 256
+const MASK_SIZE = 256
+
+function buildMaskData(): Uint8Array<ArrayBuffer> {
+  const size = MASK_SIZE
   const data = new Uint8Array(size * size * 4)
   for (let j = 0; j < size; j++) {
     const z = ((j + 0.5) / size - 0.5) * MASK_EXTENT
@@ -159,7 +161,11 @@ function buildMaskTexture(): THREE.DataTexture {
       data[o + 3] = 255
     }
   }
-  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType)
+  return data
+}
+
+function createMaskTexture(data: Uint8Array<ArrayBuffer>): THREE.DataTexture {
+  const tex = new THREE.DataTexture(data, MASK_SIZE, MASK_SIZE, THREE.RGBAFormat, THREE.UnsignedByteType)
   tex.magFilter = THREE.LinearFilter
   tex.minFilter = THREE.LinearFilter
   tex.wrapS = THREE.ClampToEdgeWrapping
@@ -373,14 +379,87 @@ function buildRidgeGeometry(radius: number, baseY: number, height: number, seed:
 const _dummy = new THREE.Object3D()
 const _color = new THREE.Color()
 
-export function buildSite(materials: HouseMaterialSet): BuiltSite {
+const SITE_SEED = 4242
+const HIGH_TUFTS = 26000
+const LOW_TUFTS = 7000
+
+/** The slow-to-compute parts of the site as plain arrays, so a worker can prepare them. */
+export interface SiteData {
+  mask: Uint8Array<ArrayBuffer>
+  terrain: {
+    position: Float32Array<ArrayBuffer>
+    uv: Float32Array<ArrayBuffer>
+    color: Float32Array<ArrayBuffer>
+    normal: Float32Array<ArrayBuffer>
+    index: Uint32Array<ArrayBuffer>
+  }
+  tuftMatrices: Float32Array<ArrayBuffer>
+  tuftColors: Float32Array<ArrayBuffer>
+  tuftCount: number
+  /** Random numbers consumed while placing the grass. */
+  randomDraws: number
+}
+
+export function computeSiteData(): SiteData {
+  const source = mulberry32(SITE_SEED)
+  let randomDraws = 0
+  const rnd = (): number => {
+    randomDraws++
+    return source()
+  }
+  const tuftMatrices = new Float32Array(HIGH_TUFTS * 16)
+  const tuftColors = new Float32Array(HIGH_TUFTS * 3)
+  let placed = 0
+  let guard = 0
+  while (placed < HIGH_TUFTS && guard < HIGH_TUFTS * 8) {
+    guard++
+    const a = rnd() * Math.PI * 2
+    const r = 5.5 + 46 * Math.pow(rnd(), 1.7)
+    const x = Math.cos(a) * r
+    const z = Math.sin(a) * r + 2
+    if (gravelMaskAt(x, z) > 0.2) continue
+    const patch = fbm2(x / 7, z / 7, 2, 81)
+    if (rnd() > 0.25 + patch * 1.1) continue
+    const s = (0.16 + rnd() * 0.3) * (0.6 + patch * 0.9)
+    _dummy.position.set(x, terrainHeight(x, z) - 0.01, z)
+    _dummy.rotation.set(0, rnd() * Math.PI * 2, 0)
+    _dummy.scale.set(s * (1.4 + rnd() * 0.8), s, s * (1.4 + rnd() * 0.8))
+    _dummy.updateMatrix()
+    _dummy.matrix.toArray(tuftMatrices, placed * 16)
+    const dry = rnd() < 0.12 ? 1 : 0
+    const tone = 0.7 + rnd() * 0.55
+    _color.setRGB(tone * (1 + dry * 0.65), tone * (1 + dry * 0.25), tone * (1 - dry * 0.1))
+    _color.toArray(tuftColors, placed * 3)
+    placed++
+  }
+  const geo = buildTerrainGeometry()
+  const read = (name: string): Float32Array<ArrayBuffer> => geo.getAttribute(name).array as Float32Array<ArrayBuffer>
+  return {
+    mask: buildMaskData(),
+    terrain: {
+      position: read('position'),
+      uv: read('uv'),
+      color: read('color'),
+      normal: read('normal'),
+      index: geo.getIndex()!.array as Uint32Array<ArrayBuffer>,
+    },
+    tuftMatrices,
+    tuftColors,
+    tuftCount: placed,
+    randomDraws,
+  }
+}
+
+export function buildSite(materials: HouseMaterialSet, data: SiteData = computeSiteData()): BuiltSite {
   const group = new THREE.Group()
   group.name = 'LandscapeEnvironment'
   const disposables: { dispose: () => void }[] = []
-  const rnd = mulberry32(4242)
+  const rnd = mulberry32(SITE_SEED)
+  // the grass used this many numbers; skip them so everything after it lands in the same place
+  for (let i = 0; i < data.randomDraws; i++) rnd()
 
   // --- Terrain with a gravel path / apron blended in the shader ---------------
-  const mask = buildMaskTexture()
+  const mask = createMaskTexture(data.mask)
   disposables.push(mask)
   const terrainMat = materials.terrainGrass.clone()
   terrainMat.name = 'SiteTerrain'
@@ -431,7 +510,12 @@ export function buildSite(materials: HouseMaterialSet): BuiltSite {
   terrainMat.customProgramCacheKey = () => 'site-terrain-v1'
   disposables.push(terrainMat)
 
-  const terrainGeo = buildTerrainGeometry()
+  const terrainGeo = new THREE.BufferGeometry()
+  terrainGeo.setAttribute('position', new THREE.BufferAttribute(data.terrain.position, 3))
+  terrainGeo.setAttribute('uv', new THREE.BufferAttribute(data.terrain.uv, 2))
+  terrainGeo.setAttribute('color', new THREE.BufferAttribute(data.terrain.color, 3))
+  terrainGeo.setAttribute('normal', new THREE.BufferAttribute(data.terrain.normal, 3))
+  terrainGeo.setIndex(new THREE.BufferAttribute(data.terrain.index, 1))
   disposables.push(terrainGeo)
   const terrain = new THREE.Mesh(terrainGeo, terrainMat)
   terrain.name = 'Terrain'
@@ -441,39 +525,14 @@ export function buildSite(materials: HouseMaterialSet): BuiltSite {
   // --- Grass tufts -------------------------------------------------------------
   const tuftGeo = buildTuftGeometry()
   disposables.push(tuftGeo)
-  const HIGH_TUFTS = 26000
-  const LOW_TUFTS = 7000
   const tufts = new THREE.InstancedMesh(tuftGeo, materials.grassBlade, HIGH_TUFTS)
   tufts.name = 'GrassTufts'
   tufts.castShadow = false
   tufts.receiveShadow = true
-  let placed = 0
-  let guard = 0
-  while (placed < HIGH_TUFTS && guard < HIGH_TUFTS * 8) {
-    guard++
-    const a = rnd() * Math.PI * 2
-    const r = 5.5 + 46 * Math.pow(rnd(), 1.7)
-    const x = Math.cos(a) * r
-    const z = Math.sin(a) * r + 2
-    if (gravelMaskAt(x, z) > 0.2) continue
-    const patch = fbm2(x / 7, z / 7, 2, 81)
-    if (rnd() > 0.25 + patch * 1.1) continue
-    const s = (0.16 + rnd() * 0.3) * (0.6 + patch * 0.9)
-    _dummy.position.set(x, terrainHeight(x, z) - 0.01, z)
-    _dummy.rotation.set(0, rnd() * Math.PI * 2, 0)
-    _dummy.scale.set(s * (1.4 + rnd() * 0.8), s, s * (1.4 + rnd() * 0.8))
-    _dummy.updateMatrix()
-    tufts.setMatrixAt(placed, _dummy.matrix)
-    const dry = rnd() < 0.12 ? 1 : 0
-    const tone = 0.7 + rnd() * 0.55
-    _color.setRGB(tone * (1 + dry * 0.65), tone * (1 + dry * 0.25), tone * (1 - dry * 0.1))
-    tufts.setColorAt(placed, _color)
-    placed++
-  }
-  const tuftsPlaced = placed
+  tufts.instanceMatrix = new THREE.InstancedBufferAttribute(data.tuftMatrices, 16)
+  tufts.instanceColor = new THREE.InstancedBufferAttribute(data.tuftColors, 3)
+  const tuftsPlaced = data.tuftCount
   tufts.count = tuftsPlaced
-  tufts.instanceMatrix.needsUpdate = true
-  if (tufts.instanceColor) tufts.instanceColor.needsUpdate = true
   group.add(tufts)
 
   // --- Conifers ----------------------------------------------------------------
@@ -495,7 +554,7 @@ export function buildSite(materials: HouseMaterialSet): BuiltSite {
     if (gravelMaskAt(x, z) > 0.05) return false
     return true
   }
-  guard = 0
+  let guard = 0
   while (nearSpots.length < 22 && guard < 4000) {
     guard++
     const x = (rnd() - 0.5) * 84

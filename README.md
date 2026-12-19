@@ -2,45 +2,51 @@
 
 > **Fast, Accurate Framing Material Takeoffs & Cost Estimates**
 
-FrameCalcPro is a modern construction framing material takeoff and cost-estimation web application designed for builders, contractors, framers, and estimators. It enables instant calculation of studs, plates, headers, blocking, sheathing, and material costs from wall dimensions and opening schedules, wrapped in a premium **Watermelon Marigold** visual identity.
+FrameCalcPro turns a floor plan into a lumber order. Trace the walls on a plan or type them in, and it counts the studs, plates, headers, sills, blocking, sheathing and fasteners, prices them at your rates, works out which boards to buy and how to cut them, and draws the framing in 3D.
+
+**Live:** https://ayushkumar1161.github.io/FrameCalcPro/
 
 ---
 
-## ✨ Features
+## Features
 
-- **Guided 7-Step Estimator Wizard**: Seamless step-by-step workflow covering Project Info, Walls, Openings, Framing Configurations, Material Pricing, Review, and Takeoff.
-- **Architectural Wall Visualizer**:
-  - Live 2D framing elevation preview.
-  - **Drafting Mode** & **Blueprint Mode**.
-  - Vector architectural representations for doors and windows (no emojis).
-  - 45° architectural slash ticks, dimension annotations, rough sill plates, and cripple stud layouts.
-  - Interactive zoom and reset controls.
-- **Dynamic Material Takeoff (Bill of Materials)**:
-  - Base required quantities vs. order quantities with waste allowances.
-  - Category filtering, live search, and column sorting.
-  - Inline quantity and unit price editing with instant recalculation.
-  - Subtly highlighted **Total Cost** column with tabular typography.
-  - Add custom items and reset overrides anytime.
-- **Comprehensive Framing Breakdown**:
-  - Base studs, end studs, corner studs, king studs, jack/trimmer studs, and cripple studs.
-  - Single/double top plates, treated sole plates, and board count conversions.
-  - Header sizing (2×4, 2×6, 2×8, 2×10, 2×12, LVL).
-  - Wall sheathing net area calculation (subtracting openings) with 4×8 sheet quantities.
-  - Mid-span / fire blocking estimation.
-- **Multi-Format Export & Sharing**:
-  - Branded PDF estimate export with calculation assumptions and legal disclaimer.
-  - Machine-readable CSV spreadsheet export.
-  - Dedicated browser print layout.
-  - JSON project backup & restore and encoded URL share links.
-- **Local-First, Optional Cloud Sync**:
-  - Works with no account: project data persists locally in `localStorage`.
-  - Optional Supabase sign-in and cloud storage when `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` are set (see `.env.example` and `supabase/schema.sql`).
+- **Plan Takeoff**: trace walls, doors and windows over your own PNG, JPG, WebP or PDF floor plan.
+- **Material takeoff and cost**: every line editable, with custom lines, a waste allowance, and the assumptions behind each count listed next to it.
+- **Cut List**: a shopping list, a cutting diagram per board and a cut ticket per wall.
+- **3D framing**: the project's own walls, stud by stud. Select a piece to read its size and cut length.
+- **Guided setup**: a five-step estimator for the first project, plus a quick calculator that needs no project.
+- **Export**: PDF, CSV and print, and a JSON backup you can restore on another device.
+- **Imperial or metric**, in the currency you choose.
+- **Local first**: projects are saved in the browser and no account is needed. Sign-in and cloud storage through Supabase are optional, when `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` are set (see `.env.example` and `supabase/schema.sql`).
+
+---
+
+## How the framing is counted
+
+The estimate, the cut list and the 3D view share one set of rules (`src/services/openingFraming.ts`), so they cannot disagree about an opening.
+
+- **Studs**: `ceil(length / spacing) + 1` per wall, two end studs per wall, corner studs by corner type, and two kings and two jacks per opening. Studs an opening replaces are not subtracted.
+- **Cripples and sills**: counted above every header and below every window sill, where there is room for them. Several cripples are cut from one stud.
+- **Headers**: two plies, each cut from a single board. The estimate picks the stock length that buys the least lumber, so a 16 ft opening is never priced from 8 ft boards.
+- **Stud length**: bought by wall height. A 10 ft wall is priced with 10 ft studs, in proportion to the 8 ft price.
+- **Not included**: header spacers, roof and floor framing, hold-downs, and anything structural.
+
+---
+
+## Landing page
+
+The background is a live three.js scene: a procedural log cabin that builds itself as you scroll.
+
+- A still of the first frame paints at once, and the scene fades in over it when it is ready.
+- Textures, geometry and landscape are computed in a Web Worker and handed over without copying, so the page stays responsive while they are prepared.
+- Frames are drawn only while something moves, and the resolution steps down if the graphics card cannot keep up.
+- With reduced motion, or without WebGL, the page shows a still of the finished house.
 
 ---
 
 ## Cut List Optimizer
 
-The takeoff reports totals ("150 studs, 420 LF of plate"). The **Cut List & Lumber Order** page turns those totals into an order a framer can act on: exactly which stock boards to buy, and how to cut each one so the least lumber is wasted.
+The takeoff reports totals ("163 studs, 420 LF of plate"). The **Cut List & Lumber Order** page turns those totals into an order a framer can act on: exactly which stock boards to buy, and how to cut each one so the least lumber is wasted.
 
 **What it does**
 
@@ -61,8 +67,7 @@ Lengths are handled as integers in 1/8128 in, a unit in which both 1/64 in and 1
 **Assumptions and limits**
 
 - It optimises lengths only. It does not account for lumber defects, crown, warp or grade, and it adds no waste allowance of its own: buy spare boards for culls.
-- Framing assumptions follow the estimator: its stud, king, jack and cripple counts, its 3 in rough-opening allowance and its doubled headers. Stud length is wall height minus 1.5 in per plate; window headers sit at the standard 83 in head height; LVL is assumed 11-7/8 in deep. The full list is on the page under "Assumptions and limits".
-- The estimator counts one row of cripples per window and no sills. Window sills, cripples under sills and cripples over door headers are added as clearly marked extra pieces and can be switched off.
+- Framing assumptions follow the estimator: its stud, king, jack, cripple and sill counts, its 3 in rough-opening allowance and its doubled headers. Stud length is wall height minus 1.5 in per plate; window headers sit at the standard 83 in head height; LVL is assumed 11-7/8 in deep. The full list is on the page under "Assumptions and limits".
 - Plates longer than the longest stock are split into spliceable segments of at least 4 ft; splice placement and code requirements are the framer's call.
 - Large jobs are solved heuristically; "proven optimal" is only shown when it has been proven, otherwise the gap to the lower bound is shown.
 - It is a purchasing and cutting aid, not a structural design.
@@ -95,34 +100,23 @@ The tracing (scale, walls, openings) is saved per project in `localStorage`, and
 
 ---
 
-## 🎨 Design Identity — Watermelon Marigold
-
-The application is styled with a balanced, modern construction SaaS aesthetic:
-- **70–80% Neutral Base**: Clean off-whites (`#FAF9F6`), crisp white cards, slate borders, dark graphite typography.
-- **15–20% Brand Accents**: Navigation active borders, interactive category filter pills, metric highlights, primary button gradients.
-- **5–10% High-Impact Surfaces**: Hero section, Estimated Material Cost summary cards, and call-to-action banners.
-
----
-
-## 🛠 Tech Stack
+## Tech Stack
 
 - **Framework**: React 19 + TypeScript
 - **Bundler**: Vite (route-level code splitting)
 - **3D**: three.js
-- **Styling**: Vanilla CSS + Tailwind CSS utilities
-- **Components**: shadcn/ui compatible primitives in `/components/ui`
+- **Styling**: Tailwind CSS 4
 - **Icons**: Lucide React
 - **PDF Generation**: jsPDF + jspdf-autotable
 - **Testing**: Vitest
 
 ---
 
-## 🚀 Getting Started
+## Getting Started
 
 ### Prerequisites
 
-- Node.js (v18 or higher recommended)
-- npm or pnpm
+- Node.js 22 or newer
 
 ### Installation
 
@@ -155,16 +149,16 @@ npm test
 npm run build
 ```
 
-The optimized output will be built in the `dist/` directory, ready for deployment on Vercel, Netlify, or Cloudflare Pages.
+The output is written to `dist/`. Pushing to `main` runs the linter and the tests, then deploys to GitHub Pages; a failing check stops the deploy.
 
 ---
 
-## ⚠️ Disclaimer
+## Disclaimer
 
 **FrameCalcPro is a material estimation application.** It is not a structural engineering or building-code approval tool. Always consult local building codes, structural engineering requirements, and licensed design professionals before construction.
 
 ---
 
-## 📄 License
+## License
 
 MIT License.

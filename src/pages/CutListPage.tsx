@@ -140,7 +140,6 @@ function CutListContent({ project, estimate }: { project: Project; estimate: Fra
         settings={settings}
         sizes={sizes}
         system={system}
-        uncountedPieces={plan.reconciliation.uncountedPieces}
         isCustomised={isCustomised}
         suggestPrice={(size, lengthIn) => suggestStockPrice(size, lengthIn, project)}
         onChange={update}

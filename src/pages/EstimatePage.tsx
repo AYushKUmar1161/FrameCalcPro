@@ -185,8 +185,12 @@ export function EstimatePage() {
           </dl>
           <dl className="mt-4 space-y-1.5 text-sm">
             <div className="flex items-baseline justify-between gap-3">
-              <dt className="text-zinc-700">Studs needed</dt>
+              <dt className="text-zinc-700">Pieces to cut</dt>
               <dd className="font-semibold tabular-nums text-zinc-900">{formatNumber(studs.totalRequired)}</dd>
+            </div>
+            <div className="flex items-baseline justify-between gap-3">
+              <dt className="text-zinc-700">Studs to buy (cripples share studs)</dt>
+              <dd className="font-semibold tabular-nums text-zinc-900">{formatNumber(studs.toBuy)}</dd>
             </div>
             <div className="flex items-baseline justify-between gap-3 text-base">
               <dt className="font-semibold text-zinc-900">

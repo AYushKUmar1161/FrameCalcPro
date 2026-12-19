@@ -146,7 +146,7 @@ export function CutListSummary({ plan, system, objective, boardLengthFt }: CutLi
 
       <Card
         title="Compared with the estimate's plan"
-        description={`What the material takeoff implies you would buy: one 8 ft board per stud, plates and blocking as linear footage in ${boardLengthFt} ft boards, headers from 8 ft boards. Before its waste allowance, at the same board prices.`}
+        description={`What the material takeoff implies you would buy: studs by wall height, sills and headers in the board lengths it chose, plates and blocking as linear footage in ${boardLengthFt} ft boards. Before its waste allowance, at the same board prices.`}
       >
         <div className="overflow-x-auto">
           <table className="cutlist-sticky-first w-full min-w-[30rem] text-sm">
@@ -190,27 +190,14 @@ export function CutListSummary({ plan, system, objective, boardLengthFt }: CutLi
         </div>
         <ul className="mt-3 list-disc space-y-1 pl-4 text-sm text-zinc-600">
           <li>
-            The estimate&apos;s plan is a footage count, not a cutting plan: it does not check that its
-            boards can actually be cut into the pieces needed.
+            The estimate counts plates and blocking by the foot and buys each kind of piece separately. The
+            cut list places every piece on a board, so it can share offcuts between them.
           </li>
-          {plan.reconciliation.uncountedPieces > 0 && (
-            <li>
-              The cut list also covers {plan.reconciliation.uncountedPieces} piece
-              {plan.reconciliation.uncountedPieces !== 1 ? 's' : ''} the estimate does not count (sills
-              and extra cripples). Switch them off in the settings for a like-for-like comparison.
-            </li>
-          )}
           {totals.inventoryBoards > 0 && (
             <li>
               The cut list uses {totals.inventoryBoards} offcut{totals.inventoryBoards !== 1 ? 's' : ''} you
               already have ({formatRunLength(totals.inventoryIn, system)}), so it buys less than the
               estimate assumes.
-            </li>
-          )}
-          {naive.unitCaveat && (
-            <li>
-              Metric project: the estimator adds wall lengths in metres but divides by a board length in
-              feet, so its board counts for plates and blocking are not directly comparable.
             </li>
           )}
         </ul>

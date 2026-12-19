@@ -1,9 +1,11 @@
 import { Suspense, lazy, useEffect } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
-import { BuildStorySection, HeroSection, LandingFooter, LandingNavbar } from '../components/landing'
+import { HeroSection, LandingFooter, LandingNavbar, StoryScene } from '../components/landing'
 
-// Everything below the build story is split out of the first paint.
-const LandingSections = lazy(() => import('../components/landing/LandingSections'))
+// Everything below the hero is split out of the first paint, but requested straight away
+// so the page reaches its full length before anyone scrolls.
+const sections = import('../components/landing/LandingSections')
+const LandingSections = lazy(() => sections)
 
 /**
  * Scrolls to the element named by the URL hash. In-page links go through the
@@ -57,12 +59,11 @@ export function PublicLayout() {
 
 export function LandingPageContent() {
   return (
-    <>
+    <StoryScene>
       <HeroSection />
-      <BuildStorySection />
-      <Suspense fallback={<div className="min-h-screen" aria-hidden="true" />}>
+      <Suspense fallback={<div className="min-h-[1000vh]" aria-hidden="true" />}>
         <LandingSections />
       </Suspense>
-    </>
+    </StoryScene>
   )
 }

@@ -34,7 +34,7 @@ export function ResultsDashboard({ project, estimate, className }: ResultsDashbo
       <StatTile
         label="Studs to order"
         value={`${formatNumber(studBreakdown.totalWithWaste)} studs`}
-        detail={`${formatNumber(studBreakdown.totalRequired)} needed + ${waste}% waste, at ${studSpacingLabel(project)}`}
+        detail={`${formatNumber(studBreakdown.toBuy)} needed + ${waste}% waste, at ${studSpacingLabel(project)}`}
       />
       <StatTile
         label="Plates to order"

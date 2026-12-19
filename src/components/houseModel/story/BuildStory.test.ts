@@ -5,8 +5,12 @@ import { buildRusticLogHouse } from '../geometry/RusticLogHouseModel'
 import { PIECE_PIVOT_ATTRIBUTE } from '../geometry/builders'
 import {
   BUILD_STAGES,
+  SECTION_TIMING,
   STAGE_COUNT,
   damp,
+  normalizeAnchors,
+  pageProgressFor,
+  remapProgress,
   scrollProgress,
   stageAnchorProgress,
   stageAt,
@@ -22,6 +26,8 @@ import {
   pieceSettle,
   type HouseLayerKey,
 } from './buildOrder'
+import { mergeHouseForStory } from './mergeHouse'
+import { buildStoryHouse, packStoryHouse, transferablesOf, unpackStoryHouse } from './storyHouse'
 import { CAMERA_KEYS, fovForAspect, sampleCameraPath } from './cameraPath'
 import { ENVIRONMENT_STEPS, LIGHTING_KEYS, environmentStep, sampleLighting } from './lightingTimeline'
 
@@ -68,15 +74,59 @@ describe('build story timeline', () => {
     }
   })
 
-  it('has original, complete copy for every stage', () => {
+  it('names every stage once', () => {
     const ids = new Set(BUILD_STAGES.map((s) => s.id))
     expect(ids.size).toBe(STAGE_COUNT)
-    for (const s of BUILD_STAGES) {
-      expect(s.title.length).toBeGreaterThan(3)
-      expect(s.accent.length).toBeGreaterThan(3)
-      expect(s.caption.endsWith('.')).toBe(true)
-      expect(`${s.title} ${s.accent} ${s.caption}`).not.toMatch(/photoreal|AI-powered|\d+%/i)
+    for (const s of BUILD_STAGES) expect(s.label.length).toBeGreaterThan(2)
+  })
+
+  it('maps page progress to build progress through section anchors, monotonically', () => {
+    const anchors = normalizeAnchors([
+      { page: 0.5, scene: 0.43 },
+      { page: 0.1, scene: 0.14 },
+      { page: 0.3, scene: 0.27 },
+      { page: 0.3, scene: 0.2 },
+      { page: 0.8, scene: 0.4 },
+      { page: 1.4, scene: 0.9 },
+      { page: Number.NaN, scene: 0.5 },
+    ])
+    expect(anchors[0]).toEqual({ page: 0, scene: 0 })
+    expect(anchors[anchors.length - 1]).toEqual({ page: 1, scene: 1 })
+    for (let i = 1; i < anchors.length; i++) {
+      expect(anchors[i].page).toBeGreaterThan(anchors[i - 1].page)
+      expect(anchors[i].scene).toBeGreaterThanOrEqual(anchors[i - 1].scene)
     }
+    expect(remapProgress(0, anchors)).toBe(0)
+    expect(remapProgress(1, anchors)).toBe(1)
+    expect(remapProgress(0.1, anchors)).toBeCloseTo(0.14, 10)
+    expect(remapProgress(0.3, anchors)).toBeCloseTo(0.27, 10)
+    expect(remapProgress(0.2, anchors)).toBeCloseTo(0.205, 10)
+    let previous = -1
+    for (let i = 0; i <= 400; i++) {
+      const v = remapProgress(i / 400, anchors)
+      expect(v).toBeGreaterThanOrEqual(previous)
+      previous = v
+    }
+    // with no usable anchors the mapping is the identity
+    const identity = normalizeAnchors([])
+    expect(remapProgress(0.37, identity)).toBeCloseTo(0.37, 10)
+    // the inverse lands on a page position that maps back to the same frame
+    for (const s of [0, 0.14, 0.2, 0.33, 0.6, 1]) {
+      expect(remapProgress(pageProgressFor(s, anchors), anchors)).toBeCloseTo(s, 10)
+    }
+  })
+
+  it('times the sections in build order: clearing, foundation, walls, roof, joinery, dusk', () => {
+    const scenes = SECTION_TIMING.map((s) => s.scene)
+    for (let i = 1; i < scenes.length; i++) expect(scenes[i]).toBeGreaterThan(scenes[i - 1])
+    const at = (id: string): number => SECTION_TIMING.find((s) => s.id === id)!.scene
+    // nothing is built while the hero is on screen
+    expect(stageAt(at('top')).index).toBe(0)
+    expect(BUILD_STAGES[stageAt(at('plan-takeoff')).index].id).toBe('foundation')
+    expect(BUILD_STAGES[stageAt(at('material-takeoff')).index].id).toBe('walls')
+    expect(BUILD_STAGES[stageAt(at('cut-list')).index].id).toBe('roof')
+    expect(BUILD_STAGES[stageAt(at('model-3d')).index].id).toBe('finish')
+    expect(BUILD_STAGES[stageAt(at('get-started')).index].id).toBe('home')
   })
 
   it('computes scroll progress and damps towards a target without overshoot', () => {
@@ -273,7 +323,8 @@ describe('lighting timeline', () => {
     // The first camera looks towards the low sun, so the halo must stay modest.
     expect(dawn.bloomStrength).toBeLessThanOrEqual(0.1)
     expect(dawn.mieCoefficient).toBeLessThanOrEqual(0.005)
-    expect(dawn.turbidity).toBeLessThanOrEqual(5)
+    // what glows around the sun is the haze times how strongly it scatters
+    expect(dawn.turbidity * dawn.mieCoefficient).toBeLessThanOrEqual(0.02)
     expect(dawn.fogDensity).toBeLessThan(0.01)
     // Still a misty morning next to midday.
     expect(dawn.fogDensity).toBeGreaterThan(day.fogDensity * 2)
@@ -298,5 +349,68 @@ describe('lighting timeline', () => {
     expect(environmentStep(0)).toBe(0)
     expect(environmentStep(1)).toBe(ENVIRONMENT_STEPS)
     expect(environmentStep(0.5)).toBe(environmentStep(0.5))
+  })
+})
+
+describe('merged story house', () => {
+  it('keeps every vertex and its build time while using far fewer meshes', () => {
+    const house = buildRusticLogHouse(createHouseMaterials({ textureSize: 16 }))
+    const summary = assignBuildOrder(house)
+    const { group, dispose } = mergeHouseForStory(house.rootGroup)
+    let vertices = 0
+    let meshes = 0
+    group.traverse((obj) => {
+      const mesh = obj as THREE.Mesh
+      if (!mesh.isMesh) return
+      meshes++
+      const build = mesh.geometry.getAttribute(BUILD_ATTRIBUTE)
+      expect(build.count).toBe(mesh.geometry.getAttribute('position').count)
+      vertices += build.count
+    })
+    expect(vertices).toBe(summary.vertices)
+    expect(meshes).toBeLessThan(summary.meshes / 2)
+    dispose()
+  })
+})
+
+describe('story house handed over by the worker', () => {
+  const sameBytes = (a: ArrayLike<number>, b: ArrayLike<number>): boolean => {
+    if (a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+    return true
+  }
+
+  it('arrives with the same geometry, materials, textures and lights as a local build', async () => {
+    const options = { textureSize: 16 }
+    const local = await buildStoryHouse(options, () => Promise.resolve())
+    if (!local) throw new Error('cancelled')
+    const packed = packStoryHouse(local)
+    // the structured clone with a transfer list is exactly what postMessage does
+    const received = unpackStoryHouse(structuredClone(packed), options)
+
+    expect(new Set(transferablesOf(packed)).size).toBe(transferablesOf(packed).length)
+    expect(received.group.children.length).toBe(local.group.children.length)
+    received.group.children.forEach((child, i) => {
+      const a = child as THREE.Mesh
+      const b = local.group.children[i] as THREE.Mesh
+      expect((a.material as THREE.Material).name).toBe((b.material as THREE.Material).name)
+      expect(Object.keys(a.geometry.attributes).sort()).toEqual(Object.keys(b.geometry.attributes).sort())
+      for (const name of ['position', BUILD_ATTRIBUTE]) {
+        expect(sameBytes(a.geometry.getAttribute(name).array, b.geometry.getAttribute(name).array)).toBe(true)
+      }
+      expect([a.castShadow, a.receiveShadow, a.matrix.toArray()]).toEqual([b.castShadow, b.receiveShadow, b.matrix.toArray()])
+    })
+    const map = received.materials.logWood.map as THREE.DataTexture
+    const original = local.materials.logWood.map as THREE.DataTexture
+    expect(sameBytes(map.image.data!, original.image.data!)).toBe(true)
+    expect(sameBytes(received.siteData.tuftMatrices, local.siteData.tuftMatrices)).toBe(true)
+    expect([map.colorSpace, map.wrapS, map.anisotropy]).toEqual([original.colorSpace, original.wrapS, original.anisotropy])
+    expect(received.lightAnchors.lanterns.length).toBe(local.lightAnchors.lanterns.length)
+    received.dispose()
+    local.dispose()
+  })
+
+  it('stops early when cancelled', async () => {
+    expect(await buildStoryHouse({ textureSize: 16 }, () => Promise.resolve(), () => true)).toBeNull()
   })
 })

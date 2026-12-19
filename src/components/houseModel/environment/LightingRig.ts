@@ -128,7 +128,17 @@ export interface LightingRig {
    * Applies an arbitrary (e.g. interpolated) configuration. Pass `environment: false` to
    * skip the comparatively expensive IBL probe and horizon sampling for in-between frames.
    */
-  applyConfig: (cfg: LightingPresetConfig, landscape: boolean, options?: { environment?: boolean }) => void
+  applyConfig: (
+    cfg: LightingPresetConfig,
+    landscape: boolean,
+    options?: { environment?: boolean; haze?: THREE.Color },
+  ) => void
+  /**
+   * Measures the horizon colour a configuration would give, without touching the IBL
+   * probe. Lets callers measure ahead of time and pass the result back as `haze`, so no
+   * frame has to wait on a GPU read-back.
+   */
+  measureHaze: (cfg: LightingPresetConfig) => THREE.Color
   setShadowMapSize: (size: number) => void
   /** Averaged horizon colour of the current sky (linear), used for fog and distant haze. */
   haze: THREE.Color
@@ -272,11 +282,22 @@ export function createLightingRig(
     }
   }
 
+  const measureHaze = (cfg: LightingPresetConfig): THREE.Color => {
+    const kept = haze.clone()
+    direction(cfg.skyElevation, cfg.skyAzimuth, sunDir)
+    setSkyUniforms(envSky, cfg)
+    envSky.material.uniforms.showSunDisc.value = 0
+    sampleHorizon()
+    const measured = haze.clone()
+    haze.copy(kept)
+    return measured
+  }
+
   const keyColor = new THREE.Color()
   const applyConfig = (
     cfg: LightingPresetConfig,
     landscape: boolean,
-    options: { environment?: boolean } = {},
+    options: { environment?: boolean; haze?: THREE.Color } = {},
   ): void => {
     const updateEnvironment = options.environment !== false
     direction(cfg.skyElevation, cfg.skyAzimuth, sunDir)
@@ -293,7 +314,8 @@ export function createLightingRig(
       scene.environment = next.texture
       if (envTarget) envTarget.dispose()
       envTarget = next
-      sampleHorizon()
+      if (options.haze) haze.copy(options.haze)
+      else sampleHorizon()
       fog.color.copy(haze)
     }
     scene.environmentIntensity = cfg.environmentIntensity
@@ -347,6 +369,7 @@ export function createLightingRig(
     practicals,
     apply,
     applyConfig,
+    measureHaze,
     setShadowMapSize,
     haze,
     dispose: () => {

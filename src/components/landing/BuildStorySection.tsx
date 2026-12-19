@@ -18,7 +18,7 @@ const BuildStoryCanvas = lazy(() => import('../houseModel/story/BuildStoryCanvas
 
 const MODEL_PATH = `${DEMO_PROJECT_PATH}/house-model`
 /** Responsiveness of the scroll smoothing (higher = tighter). */
-const SMOOTHING = 6.5
+const SMOOTHING = 10
 /** Static frame used when motion is reduced: finished house, hero camera, golden light. */
 const STATIC_FRAME = { build: 1, camera: 1, light: 0.82 }
 
@@ -112,7 +112,7 @@ function StaticBuildStory({ showRender, forceLow, onUnavailable }: { showRender:
   const sceneRef = useRef<BuildStoryScene | null>(null)
   const near = useNearViewport(ref, '50% 0px', '200% 0px')
   const draw = useCallback(() => {
-    sceneRef.current?.render(STATIC_FRAME.build, { camera: STATIC_FRAME.camera, light: STATIC_FRAME.light })
+    sceneRef.current?.render(STATIC_FRAME.build, { camera: STATIC_FRAME.camera, light: STATIC_FRAME.light, settle: true })
   }, [])
 
   return (
@@ -229,13 +229,19 @@ export function BuildStorySection() {
         applyOverlay(state.smooth)
         const scene = sceneRef.current
         if (scene) {
-          scene.render(state.smooth)
-          wrapper.dataset.frameMs = scene.stats.lastFrameMs.toFixed(1)
+          const arrived = state.smooth === state.target
+          const stale = scene.render(state.smooth, { settle: arrived })
+          // never leave a resting frame lit by an out-of-date sky
+          if (stale && arrived) scene.render(state.smooth, { settle: true })
         }
-        wrapper.dataset.progress = state.smooth.toFixed(4)
       }
       // render on demand: the loop stops as soon as the smoothed progress has arrived
       if (state.smooth !== state.target) state.raf = requestAnimationFrame(tick)
+      else {
+        // diagnostics are written once the scroll rests, never per frame
+        wrapper.dataset.progress = state.smooth.toFixed(4)
+        if (sceneRef.current) wrapper.dataset.frameMs = sceneRef.current.stats.lastFrameMs.toFixed(1)
+      }
     }
     const kick = (): void => {
       if (state.raf) return
@@ -247,11 +253,26 @@ export function BuildStorySection() {
       kick()
     }
 
-    const readScroll = (): void => {
+    // The wrapper's place in the document is measured once (and again on resize), so a
+    // scroll event costs one subtraction instead of a forced layout.
+    let wrapperTop = 0
+    let wrapperHeight = 0
+    const measure = (): void => {
       const rect = wrapper.getBoundingClientRect()
-      state.target = scrollProgress(rect.top, rect.height, window.innerHeight)
+      wrapperTop = rect.top + window.scrollY
+      wrapperHeight = rect.height
+    }
+    const readScroll = (): void => {
+      state.target = scrollProgress(wrapperTop - window.scrollY, wrapperHeight, window.innerHeight)
       if (state.target !== state.smooth) kick()
     }
+    const onResize = (): void => {
+      measure()
+      readScroll()
+    }
+    measure()
+    const sizeObserver = new ResizeObserver(onResize)
+    sizeObserver.observe(document.body)
 
     // start where the page already is (e.g. after a reload half-way down)
     const rect = wrapper.getBoundingClientRect()
@@ -262,10 +283,11 @@ export function BuildStorySection() {
     kick()
 
     window.addEventListener('scroll', readScroll, { passive: true })
-    window.addEventListener('resize', readScroll, { passive: true })
+    window.addEventListener('resize', onResize, { passive: true })
     return () => {
+      sizeObserver.disconnect()
       window.removeEventListener('scroll', readScroll)
-      window.removeEventListener('resize', readScroll)
+      window.removeEventListener('resize', onResize)
       cancelAnimationFrame(state.raf)
       state.raf = 0
       kickRef.current = () => {}

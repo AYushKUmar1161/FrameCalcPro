@@ -21,13 +21,21 @@ export interface BuildStoryRenderOptions {
   camera?: number
   /** Progress used for the lighting instead of the build progress. */
   light?: number
+  /**
+   * The scroll has come to rest: bring the sky lighting fully up to date now. While
+   * scrolling it is refreshed at most a few times a second.
+   */
+  settle?: boolean
 }
 
 export interface BuildStoryScene {
   readonly quality: RenderQuality
   readonly buildOrder: BuildOrderSummary
-  /** Draws the scene for a scroll progress. Purely a function of its arguments. */
-  render: (progress: number, options?: BuildStoryRenderOptions) => void
+  /**
+   * Draws the scene for a scroll progress. Returns true when the sky lighting is still
+   * catching up, in which case one more call with `settle` finishes the frame.
+   */
+  render: (progress: number, options?: BuildStoryRenderOptions) => boolean
   resize: (width: number, height: number) => void
   dispose: () => void
   /** Rolling statistics for diagnostics. */
@@ -99,7 +107,7 @@ export async function createBuildStoryScene(
   })
 
   const quality: RenderQuality = options.forceLow ? 'low' : detectDefaultQuality(renderer)
-  const pixelRatio = Math.min(window.devicePixelRatio || 1, quality === 'high' ? 1.5 : 1.25)
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.25)
   renderer.setPixelRatio(pixelRatio)
   renderer.setSize(width, height, false)
 
@@ -159,6 +167,7 @@ export async function createBuildStoryScene(
 
   let composer: EffectComposer | null = null
   let bloom: UnrealBloomPass | null = null
+  let ambientOcclusion: GTAOPass | null = null
   if (quality === 'high') {
     const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 })
     composer = new EffectComposer(renderer, target)
@@ -173,13 +182,14 @@ export async function createBuildStoryScene(
       thickness: 1.6,
       distanceFallOff: 1,
       scale: 1.15,
-      samples: 12,
+      samples: 8,
       screenSpaceRadius: false,
     })
-    gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, radiusExponent: 2, rings: 2, samples: 12 })
+    gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, radiusExponent: 2, rings: 2, samples: 8 })
     // the AO G-buffer must see the same partially built house
     applyBuildReveal(gtao.normalMaterial, uniforms)
     composer.addPass(gtao)
+    ambientOcclusion = gtao
     bloom = new UnrealBloomPass(new THREE.Vector2(width, height), 0.2, 0.55, 1.15)
     bloom.enabled = false
     composer.addPass(bloom)
@@ -195,11 +205,54 @@ export async function createBuildStoryScene(
 
   const lookTarget = new THREE.Vector3()
   let lastEnvironmentStep = -1
+  let lastEnvironmentAt = 0
   const stats = { frames: 0, lastFrameMs: 0, setupMs: 0, phases }
 
-  const render = (progress: number, renderOptions: BuildStoryRenderOptions = {}): void => {
-    if (disposed) return
+  // Horizon colours for every environment step, measured once during setup so that no
+  // frame during scrolling has to wait on a GPU read-back.
+  const hazeByStep: THREE.Color[] = []
+
+  // Dynamic resolution: when consecutive frames keep coming in late, render fewer pixels
+  // (and finally drop ambient occlusion) instead of stuttering. It only ever steps down.
+  const RESOLUTION_STEPS = [1, 0.85, 0.7, 0.58]
+  let resolutionStep = 0
+  let lastRenderAt = 0
+  let slowFrames = 0
+  let frameInterval = 0
+  const applyResolution = (): void => {
+    const ratio = pixelRatio * RESOLUTION_STEPS[resolutionStep]
+    renderer.setPixelRatio(ratio)
+    renderer.setSize(width, height, false)
+    if (composer) {
+      composer.setPixelRatio(ratio)
+      composer.setSize(width, height)
+    }
+  }
+  const adaptResolution = (now: number): void => {
+    const gap = now - lastRenderAt
+    lastRenderAt = now
+    // only consecutive animation frames say anything about speed
+    if (gap <= 0 || gap > 120) {
+      slowFrames = 0
+      return
+    }
+    frameInterval = frameInterval === 0 ? gap : frameInterval * 0.85 + gap * 0.15
+    slowFrames = frameInterval > 24 ? slowFrames + 1 : 0
+    if (slowFrames < 12) return
+    slowFrames = 0
+    frameInterval = 0
+    if (resolutionStep < RESOLUTION_STEPS.length - 1) {
+      resolutionStep++
+      applyResolution()
+    } else if (ambientOcclusion?.enabled) {
+      ambientOcclusion.enabled = false
+    }
+  }
+
+  const render = (progress: number, renderOptions: BuildStoryRenderOptions = {}): boolean => {
+    if (disposed) return false
     const t0 = performance.now()
+    adaptResolution(t0)
     const p = clamp01(progress)
     const cameraP = clamp01(renderOptions.camera ?? p)
     const lightP = clamp01(renderOptions.light ?? p)
@@ -218,11 +271,19 @@ export async function createBuildStoryScene(
 
     // The sky probe (IBL + haze colour) refreshes on a fixed grid of the progress, so the
     // result depends only on where you are, never on the direction you scrolled from.
+    // While scrolling the probe is rebuilt at most every 150 ms; the frame the scroll
+    // settles on always gets its own step, so a resting view never depends on the route.
     const step = environmentStep(lightP)
+    let environmentStale = false
     if (step !== lastEnvironmentStep) {
-      lastEnvironmentStep = step
-      rig.applyConfig(sampleLighting(step / ENVIRONMENT_STEPS), true)
-      site.setAtmosphere(rig.haze)
+      if (renderOptions.settle || t0 - lastEnvironmentAt > 150) {
+        lastEnvironmentStep = step
+        lastEnvironmentAt = t0
+        rig.applyConfig(sampleLighting(step / ENVIRONMENT_STEPS), true, { haze: hazeByStep[step] })
+        site.setAtmosphere(rig.haze)
+      } else {
+        environmentStale = true
+      }
     }
     const light = sampleLighting(lightP)
     rig.applyConfig(light, true, { environment: false })
@@ -237,14 +298,14 @@ export async function createBuildStoryScene(
 
     stats.frames++
     stats.lastFrameMs = performance.now() - t0
+    return environmentStale
   }
 
   const resize = (w: number, h: number): void => {
     if (disposed || w <= 0 || h <= 0) return
     width = w
     height = h
-    renderer.setSize(w, h, false)
-    if (composer) composer.setSize(w, h)
+    applyResolution()
   }
 
   const onLost = (event: Event): void => {
@@ -257,7 +318,11 @@ export async function createBuildStoryScene(
 
   // Light the scene for the opening frame, then compile every shader off the main thread
   // where the driver allows it, so the first visible frame does not stall.
-  rig.applyConfig(sampleLighting(0), true)
+  for (let step = 0; step <= ENVIRONMENT_STEPS; step++) {
+    hazeByStep.push(rig.measureHaze(sampleLighting(step / ENVIRONMENT_STEPS)))
+    if (step % 12 === 11 && !(await phaseDone('haze'))) return null
+  }
+  rig.applyConfig(sampleLighting(0), true, { haze: hazeByStep[0] })
   site.setAtmosphere(rig.haze)
   lastEnvironmentStep = 0
   if (!(await phaseDone('lighting'))) return null

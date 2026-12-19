@@ -12,6 +12,7 @@ import { formatCurrency, formatNumber } from '../../utils/calculations'
 import { getCurrency } from '../../utils/currency'
 import { feetToDisplayLength, getLinearUnitLabel } from '../../utils/units'
 import { generateId } from '../../utils/id'
+import { formatSizeLabel } from '../../utils/projectDisplay'
 import { validateMoneyInput, validateQuantityInput } from '../../utils/validation'
 
 type SortKey = 'category' | 'material' | 'quantityWithWaste' | 'totalCost'
@@ -35,6 +36,8 @@ interface TakeoffTableProps {
   measurementSystem?: MeasurementSystem
   /** Estimate totals shown under the list. */
   totals?: { subtotal: number; miscHardware: number; estimatedTotal: number }
+  /** Heading element for "Material list". */
+  headingAs?: 'h2' | 'h3'
 }
 
 function qty(value: number): string {
@@ -49,7 +52,9 @@ export function TakeoffTable({
   onResetLineOverride,
   measurementSystem = 'imperial',
   totals,
+  headingAs: Heading = 'h2',
 }: TakeoffTableProps) {
+  const ItemHeading = Heading === 'h2' ? 'h3' : 'h4'
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState('all')
   const [sortKey, setSortKey] = useState<SortKey>('category')
@@ -193,9 +198,9 @@ export function TakeoffTable({
     <section aria-labelledby="takeoff-heading" className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
-          <h2 id="takeoff-heading" className="text-lg font-semibold tracking-tight text-zinc-900">
+          <Heading id="takeoff-heading" className="text-lg font-semibold tracking-tight text-zinc-900">
             Material list
-          </h2>
+          </Heading>
           <p className="mt-0.5 text-sm text-zinc-600">
             Order quantities include waste. Costs are in {currency}.
           </p>
@@ -253,8 +258,8 @@ export function TakeoffTable({
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="text-sm text-zinc-600">{line.category}</p>
-                    <h3 className="text-base font-semibold text-zinc-900 break-words">{line.material}</h3>
-                    <p className="text-sm text-zinc-600 break-words">{line.size}</p>
+                    <ItemHeading className="text-base font-semibold text-zinc-900 break-words">{line.material}</ItemHeading>
+                    <p className="text-sm text-zinc-600 break-words">{formatSizeLabel(line.size)}</p>
                     <div className="mt-1.5 flex flex-wrap gap-1.5 empty:hidden">{markers(line)}</div>
                   </div>
                   <div className="-mr-2 -mt-1 shrink-0">{actions(line)}</div>
@@ -311,7 +316,7 @@ export function TakeoffTable({
                       <span className="block text-zinc-600">{line.category}</span>
                       <span className="mt-1 flex flex-wrap gap-1.5 empty:hidden">{markers(line)}</span>
                     </th>
-                    <td className="px-3 py-2.5 align-top text-zinc-700 break-words">{line.size}</td>
+                    <td className="px-3 py-2.5 align-top text-zinc-700 break-words">{formatSizeLabel(line.size)}</td>
                     <td className="px-3 py-2.5 text-right align-top tabular-nums">{qty(line.quantity)}</td>
                     <td className="px-3 py-2.5 text-right align-top font-semibold tabular-nums">{qty(line.quantityWithWaste)}</td>
                     <td className="px-3 py-2.5 text-right align-top tabular-nums whitespace-nowrap">{lengthOf(line)}</td>
@@ -365,7 +370,7 @@ export function TakeoffTable({
         open={editing !== null}
         onClose={() => setEditing(null)}
         title="Edit line"
-        description={editing ? `${editing.material}, ${editing.size}` : undefined}
+        description={editing ? `${editing.material}, ${formatSizeLabel(editing.size)}` : undefined}
         size="sm"
         footer={
           <>

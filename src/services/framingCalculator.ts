@@ -487,8 +487,8 @@ function buildAssumptions(
 
   return {
     studSpacing: metric
-      ? `${formatSmallLength(studSpacingIn, system)} (${studSpacingIn}") on center`
-      : `${studSpacingIn}" on center`,
+      ? `${formatSmallLength(studSpacingIn, system)} (${roundTo(studSpacingIn, 2)}") on center`
+      : `${roundTo(studSpacingIn, 2)}" on center`,
     wallThickness: getWallThicknessLabel(settings),
     topPlate: settings.topPlate === 'double' ? 'Double top plate' : 'Single top plate',
     wastePercent: `${settings.wastePercent}%`,

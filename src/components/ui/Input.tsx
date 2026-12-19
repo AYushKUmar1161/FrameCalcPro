@@ -48,7 +48,7 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
             style={{ colorScheme: 'light', ...props.style }}
             className={cn(
               'w-full min-h-11 sm:min-h-10 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-base sm:text-sm text-zinc-900 placeholder:text-zinc-500 transition-colors duration-150',
-              'focus:border-brand-600 focus:outline-hidden focus:ring-3 focus:ring-brand-500/25',
+              'focus:border-zinc-900 focus:outline-hidden focus:ring-3 focus:ring-zinc-900/15',
               'disabled:bg-zinc-100 disabled:text-zinc-500 disabled:cursor-not-allowed',
               'autofill:bg-white autofill:text-zinc-900 autofill:shadow-[inset_0_0_0px_1000px_white]',
               leftIcon ? 'pl-9' : '',

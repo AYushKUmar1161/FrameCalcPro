@@ -184,7 +184,7 @@ export function DisplayPanel(props: {
   )
 }
 
-export const LAYER_LABELS: readonly (readonly [keyof HouseLayers, string])[] = [
+const LAYER_LABELS: readonly (readonly [keyof HouseLayers, string])[] = [
   ['roof', 'Roof and gables'],
   ['dormers', 'Rear dormers'],
   ['chimney', 'Stone chimney'],

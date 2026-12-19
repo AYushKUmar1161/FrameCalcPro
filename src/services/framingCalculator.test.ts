@@ -421,4 +421,14 @@ describe('Framing Calculator — unit handling', () => {
     expect(imperial.studSpacing).toBe('16" on center')
     expect(imperial.standardBoardLength).toBe('10 ft')
   })
+
+  it('rounds a custom spacing typed in millimetres instead of printing the raw inch value', () => {
+    const base = metricHouse()
+    const project = {
+      ...base,
+      settings: { ...base.settings, studSpacing: 'custom' as const, customStudSpacing: 450 / 25.4 },
+    }
+    const { assumptions } = calculateFramingEstimate(project)
+    expect(assumptions.studSpacing).toBe('450 mm (17.72") on center')
+  })
 })

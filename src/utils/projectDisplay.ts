@@ -25,6 +25,11 @@ export function studSpacingLabel(project: Project): string {
   return formatStudSpacing(studSpacingInches(project), project.measurementSystem)
 }
 
+/** `2x6` and `2X8 × 8 ft` read better as `2×6` and `2×8 × 8 ft`. Display only. */
+export function formatSizeLabel(size: string): string {
+  return size.replace(/(\d)\s*[xX]\s*(\d)/g, '$1×$2')
+}
+
 export function unitSystemLabel(project: Project): string {
   return project.measurementSystem === 'imperial' ? 'Imperial' : 'Metric'
 }

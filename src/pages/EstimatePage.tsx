@@ -13,6 +13,7 @@ import { formatCurrency, formatNumber } from '../utils/calculations'
 import { getCurrency } from '../utils/currency'
 import { countLabel, formatDate, unitSystemLabel } from '../utils/projectDisplay'
 import { exportToCsv, exportToPdf, formatProjectTypeLabel, printEstimate } from '../services/exportService'
+import { addCustomLine, applyLineEdit, removeCustomLine, resetLineOverride } from '../utils/projectEdits'
 import type { CustomTakeoffLine } from '../types/project'
 
 export function EstimatePage() {
@@ -46,57 +47,29 @@ export function EstimatePage() {
   const handleUpdateLine = (lineId: string, updates: { quantity?: number; unitCost?: number }) => {
     const line = estimate.materialLines.find((l) => l.id === lineId)
     if (!line) return
-
-    if (line.isCustom) {
-      saveProject({
-        ...activeProject,
-        customTakeoffLines: activeProject.customTakeoffLines.map((c) =>
-          c.id === lineId
-            ? { ...c, quantity: updates.quantity ?? c.quantity, unitCost: updates.unitCost ?? c.unitCost }
-            : c,
-        ),
-      })
-      showToast(`Updated "${line.material}".`, 'success')
-      return
-    }
-
-    const overrides = activeProject.lineOverrides ?? {}
-    saveProject({
-      ...activeProject,
-      lineOverrides: {
-        ...overrides,
-        [lineId]: {
-          ...overrides[lineId],
-          ...(updates.quantity !== undefined ? { quantity: updates.quantity } : {}),
-          ...(updates.unitCost !== undefined ? { unitCost: updates.unitCost } : {}),
-        },
-      },
-    })
-    showToast(`Updated "${line.material}". It no longer follows the calculation until you reset it.`, 'success')
+    saveProject(applyLineEdit(activeProject, line, updates))
+    showToast(
+      line.isCustom
+        ? `Updated "${line.material}".`
+        : `Updated "${line.material}". It no longer follows the calculation until you reset it.`,
+      'success',
+    )
   }
 
   const handleResetLineOverride = (lineId: string) => {
     if (!activeProject.lineOverrides?.[lineId]) return
-    const next = { ...activeProject.lineOverrides }
-    delete next[lineId]
-    saveProject({ ...activeProject, lineOverrides: next })
+    saveProject(resetLineOverride(activeProject, lineId))
     showToast('Line reset to the calculated values.', 'success')
   }
 
   const handleAddCustom = (line: CustomTakeoffLine) => {
-    saveProject({
-      ...activeProject,
-      customTakeoffLines: [...activeProject.customTakeoffLines, line],
-    })
+    saveProject(addCustomLine(activeProject, line))
     showToast(`Added "${line.material}".`, 'success')
   }
 
   const handleDeleteCustom = (lineId: string) => {
     const line = activeProject.customTakeoffLines.find((c) => c.id === lineId)
-    saveProject({
-      ...activeProject,
-      customTakeoffLines: activeProject.customTakeoffLines.filter((c) => c.id !== lineId),
-    })
+    saveProject(removeCustomLine(activeProject, lineId))
     showToast(`Deleted "${line?.material ?? 'item'}".`, 'success')
   }
 

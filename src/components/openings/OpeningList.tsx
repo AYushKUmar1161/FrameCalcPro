@@ -13,6 +13,7 @@ import { Modal } from '../ui/Modal'
 import { PageHeader } from '../ui/PageHeader'
 import { Select } from '../ui/Select'
 import { generateId } from '../../utils/id'
+import { formatSizeLabel } from '../../utils/projectDisplay'
 import {
   checkOpeningFit,
   validateOpeningCountInput,
@@ -49,6 +50,10 @@ interface OpeningListProps {
   onDelete: (id: string) => void
   /** Where the "add walls first" prompt links to. */
   wallsHref?: string
+  /** Shown inside another page: the title becomes an h2 and Add is not the primary action. */
+  embedded?: boolean
+  /** Replaces the link in the "add a wall first" prompt. */
+  onGoToWalls?: () => void
 }
 
 const MAX_NAME_LENGTH = 60
@@ -62,7 +67,10 @@ export function OpeningList({
   onUpdate,
   onDelete,
   wallsHref = '../walls',
+  embedded = false,
+  onGoToWalls,
 }: OpeningListProps) {
+  const ItemHeading = embedded ? 'h3' : 'h2'
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<Opening | null>(null)
   const [deleting, setDeleting] = useState<Opening | null>(null)
@@ -180,7 +188,12 @@ export function OpeningList({
         <Plus className="h-4 w-4" aria-hidden="true" />
         Add window
       </Button>
-      <Button size={large ? 'lg' : 'md'} className={large ? 'text-sm' : undefined} onClick={() => openAdd('door')}>
+      <Button
+        variant={embedded ? 'secondary' : 'primary'}
+        size={large ? 'lg' : 'md'}
+        className={large ? 'text-sm' : undefined}
+        onClick={() => openAdd('door')}
+      >
         <Plus className="h-4 w-4" aria-hidden="true" />
         Add door
       </Button>
@@ -191,6 +204,7 @@ export function OpeningList({
     <div className="space-y-6">
       <PageHeader
         title="Doors and windows"
+        as={embedded ? 'h2' : 'h1'}
         description={`Sizes are in ${system === 'imperial' ? 'inches' : 'millimetres'}. Each opening adds king studs, jack studs, cripples and a header to the estimate.`}
         actions={hasWalls && openings.length > 0 ? addButtons() : undefined}
       />
@@ -199,20 +213,28 @@ export function OpeningList({
         <EmptyState
           icon={<DoorOpen className="h-6 w-6" aria-hidden="true" />}
           title="Add a wall first"
+          titleAs={embedded ? 'h3' : 'h2'}
           description="Doors and windows belong to a wall, so the project needs at least one wall before you can add openings."
           action={
-            <Link
-              to={wallsHref}
-              className="inline-flex h-11 items-center rounded-lg bg-zinc-900 px-5 text-sm font-semibold text-white hover:bg-zinc-800"
-            >
-              Go to walls
-            </Link>
+            onGoToWalls ? (
+              <Button size="lg" className="text-sm" onClick={onGoToWalls}>
+                Go to walls
+              </Button>
+            ) : (
+              <Link
+                to={wallsHref}
+                className="inline-flex h-11 items-center rounded-lg bg-zinc-900 px-5 text-sm font-semibold text-white hover:bg-zinc-800"
+              >
+                Go to walls
+              </Link>
+            )
           }
         />
       ) : openings.length === 0 ? (
         <EmptyState
           icon={<DoorOpen className="h-6 w-6" aria-hidden="true" />}
           title="No doors or windows yet"
+          titleAs={embedded ? 'h3' : 'h2'}
           description="Add openings so the estimate includes their headers and extra studs. A project with no openings is fine too."
           action={addButtons(true)}
         />
@@ -226,7 +248,7 @@ export function OpeningList({
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-base font-semibold text-zinc-900 break-words">{opening.name}</h2>
+                      <ItemHeading className="text-base font-semibold text-zinc-900 break-words">{opening.name}</ItemHeading>
                       <Badge variant={opening.type === 'door' ? 'brand' : 'default'}>
                         {opening.type === 'door' ? 'Door' : 'Window'}
                       </Badge>
@@ -264,14 +286,14 @@ export function OpeningList({
                     <div className="col-span-2 sm:col-span-1">
                       <dt className="text-zinc-600">Rough opening</dt>
                       <dd className="font-semibold text-zinc-900 tabular-nums">
-                        {formatSmallLength(detail.roughOpeningWidth, system)} ×{' '}
-                        {formatSmallLength(detail.roughOpeningHeight, system)}
+                        {formatSmallLength(smallLengthToInches(opening.width, system) + HEADER_ROUGH_OPENING_ALLOWANCE_IN, system)} ×{' '}
+                        {formatSmallLength(smallLengthToInches(opening.height, system) + HEADER_ROUGH_OPENING_ALLOWANCE_IN, system)}
                       </dd>
                     </div>
                     <div>
                       <dt className="text-zinc-600">Header</dt>
                       <dd className="font-semibold text-zinc-900 tabular-nums">
-                        {detail.headerSize.toUpperCase()}, {formatLinear(detail.headerLength, system)}
+                        {formatSizeLabel(detail.headerSize.toUpperCase())}, {formatLinear(detail.headerLength, system)}
                       </dd>
                     </div>
                     <div>
@@ -387,7 +409,7 @@ export function OpeningList({
               label="Header lumber"
               value={form.headerSize}
               onChange={(e) => setForm({ ...form, headerSize: e.target.value as HeaderSize })}
-              options={HEADER_SIZE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+              options={HEADER_SIZE_OPTIONS.map((o) => ({ value: o.value, label: formatSizeLabel(o.label) }))}
               hint="Have header sizes confirmed against your local code."
             />
           </div>

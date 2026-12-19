@@ -29,6 +29,8 @@ interface WallListProps {
   onUpdate: (wall: Wall) => void
   onDelete: (id: string) => void
   onDuplicate: (wall: Wall) => void
+  /** Shown inside another page: the title becomes an h2 and Add is not the primary action. */
+  embedded?: boolean
 }
 
 const MAX_NAME_LENGTH = 60
@@ -41,7 +43,9 @@ export function WallList({
   onUpdate,
   onDelete,
   onDuplicate,
+  embedded = false,
 }: WallListProps) {
+  const ItemHeading = embedded ? 'h3' : 'h2'
   const [modalOpen, setModalOpen] = useState(false)
   const [editingWall, setEditingWall] = useState<Wall | null>(null)
   const [deleting, setDeleting] = useState<Wall | null>(null)
@@ -138,10 +142,11 @@ export function WallList({
     <div className="space-y-6">
       <PageHeader
         title="Walls"
+        as={embedded ? 'h2' : 'h1'}
         description={`Enter each wall's length and height in ${measurementSystem === 'imperial' ? 'feet' : 'metres'}. Doors and windows are added on the Openings tab.`}
         actions={
           walls.length > 0 ? (
-            <Button onClick={openAdd}>
+            <Button variant={embedded ? 'secondary' : 'primary'} onClick={openAdd}>
               <Plus className="h-4 w-4" aria-hidden="true" />
               Add wall
             </Button>
@@ -153,6 +158,7 @@ export function WallList({
         <EmptyState
           icon={<ClipboardList className="h-6 w-6" aria-hidden="true" />}
           title="No walls yet"
+          titleAs={embedded ? 'h3' : 'h2'}
           description="Add the first wall to start the estimate. You only need a name, a length and a height."
           action={
             <Button size="lg" className="text-sm" onClick={openAdd}>
@@ -174,9 +180,9 @@ export function WallList({
             {walls.map((wall) => (
               <li key={wall.id} className="rounded-xl border border-zinc-200 bg-white p-4">
                 <div className="flex items-start justify-between gap-2">
-                  <h2 className="min-w-0 pt-2 text-base font-semibold text-zinc-900 break-words">
+                  <ItemHeading className="min-w-0 pt-2 text-base font-semibold text-zinc-900 break-words">
                     {wall.name}
-                  </h2>
+                  </ItemHeading>
                   <div className="-mr-2 shrink-0">{rowActions(wall)}</div>
                 </div>
                 <dl className="mt-2 grid grid-cols-3 gap-2 text-sm">

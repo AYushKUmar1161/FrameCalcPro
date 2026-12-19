@@ -10,7 +10,7 @@ import { PageHeader } from '../components/ui/PageHeader'
 import { useProjectActions } from '../components/projects/useProjectActions'
 import { formatProjectTypeLabel } from '../services/exportService'
 import { getDefaultMaterialPrices } from '../data/defaultPrices'
-import { countLabel, formatDate, studSpacingLabel, unitSystemLabel } from '../utils/projectDisplay'
+import { countLabel, formatDate, formatSizeLabel, studSpacingLabel, unitSystemLabel } from '../utils/projectDisplay'
 import { cn } from '../lib/cn'
 import type { MaterialPrices } from '../types/project'
 
@@ -194,7 +194,7 @@ export function ProjectOverviewPage() {
                   <tr key={line.id}>
                     <th scope="row" className="py-2 pr-3 text-left font-normal">
                       <span className="block font-medium text-zinc-900 break-words">{line.material}</span>
-                      <span className="block text-zinc-600 break-words">{line.size}</span>
+                      <span className="block text-zinc-600 break-words">{formatSizeLabel(line.size)}</span>
                     </th>
                     <td className="px-3 py-2 text-right align-top tabular-nums text-zinc-700">
                       {formatNumber(line.quantityWithWaste, Number.isInteger(line.quantityWithWaste) ? 0 : 2)}

@@ -34,6 +34,7 @@ import {
 } from 'lucide-react'
 import { BrandLogo } from '../components/ui/BrandLogo'
 import { Button } from '../components/ui/Button'
+import { ConfirmDialog } from '../components/ui/ConfirmDialog'
 import { Dropdown, type DropdownItem } from '../components/ui/Dropdown'
 import { EmptyState } from '../components/ui/EmptyState'
 import { Modal } from '../components/ui/Modal'
@@ -233,7 +234,7 @@ function SidebarContent({
   return (
     <div className="flex h-full flex-col bg-white">
       <div className="flex h-16 shrink-0 items-center justify-between border-b border-zinc-200 pl-5 pr-2">
-        <BrandLogo to="/" theme="light" size="sm" />
+        <BrandLogo to="/" theme="light" size="sm" className="min-h-11" />
         {onClose && (
           <button
             type="button"
@@ -364,6 +365,7 @@ function WorkspaceDialog({ open, onClose }: { open: boolean; onClose: () => void
 /** Banners for storage problems the user must know about. */
 function StorageNotices() {
   const { storageError, saveError, getUnreadableData, dismissStorageError } = useProjectContext()
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
   const backup = useBackup()
   if (!storageError && !saveError) return null
 
@@ -416,13 +418,30 @@ function StorageNotices() {
               <Upload className="h-4 w-4" aria-hidden="true" />
               Import backup
             </Button>
-            <Button variant="ghost" size="sm" onClick={dismissStorageError}>
+            <Button variant="ghost" size="sm" onClick={() => setConfirmDiscard(true)}>
               Discard it
             </Button>
             <input {...backup.inputProps} />
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={confirmDiscard}
+        title="Discard the damaged data?"
+        confirmLabel="Discard data"
+        destructive
+        onCancel={() => setConfirmDiscard(false)}
+        onConfirm={() => {
+          setConfirmDiscard(false)
+          dismissStorageError()
+        }}
+      >
+        <p>
+          The project data that could not be read will be deleted from this device. Download it
+          first if you might want to try recovering it.
+        </p>
+        <p>This cannot be undone.</p>
+      </ConfirmDialog>
     </div>
   )
 }
@@ -439,7 +458,7 @@ function Breadcrumbs({ crumbs }: { crumbs: Crumb[] }) {
           <Link
             to={parent.to}
             aria-label={`Back to ${parent.label}`}
-            className="-ml-2 flex h-11 w-9 shrink-0 items-center justify-center rounded-lg text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+            className="-ml-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
           >
             <ChevronLeft className="h-5 w-5" aria-hidden="true" />
           </Link>
@@ -653,7 +672,7 @@ export function AppLayout() {
           id="main-content"
           ref={mainRef}
           tabIndex={-1}
-          className="app-main flex-1 overflow-y-auto overflow-x-hidden outline-none pb-safe"
+          className="app-main relative flex-1 overflow-y-auto overflow-x-hidden outline-none pb-safe"
         >
           <StorageNotices />
           {/* Re-mount on currency change so every amount on the page re-formats. */}

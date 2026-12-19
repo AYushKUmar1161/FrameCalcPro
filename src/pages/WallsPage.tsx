@@ -2,7 +2,7 @@ import { useProjectContext } from '../context/ProjectContext'
 import { useToast } from '../context/ToastContext'
 import { WallList } from '../components/walls/WallList'
 import type { Wall } from '../types/project'
-import { generateId } from '../utils/id'
+import { duplicateWall, removeWall } from '../utils/projectEdits'
 
 export function WallsPage() {
   const { activeProject, saveProject } = useProjectContext()
@@ -26,14 +26,8 @@ export function WallsPage() {
 
   const handleDelete = (wallId: string) => {
     const wall = activeProject.walls.find((w) => w.id === wallId)
-    const removedOpenings = activeProject.openings.filter((o) => o.wallId === wallId)
-    const removedIds = new Set(removedOpenings.map((o) => o.id))
-    saveProject({
-      ...activeProject,
-      walls: activeProject.walls.filter((w) => w.id !== wallId),
-      // Openings cannot exist without their wall.
-      openings: activeProject.openings.filter((o) => !removedIds.has(o.id)),
-    })
+    const { project, removedOpenings } = removeWall(activeProject, wallId)
+    saveProject(project)
     showToast(
       removedOpenings.length > 0
         ? `Deleted "${wall?.name ?? 'wall'}" and ${removedOpenings.length} opening${removedOpenings.length === 1 ? '' : 's'}.`
@@ -43,15 +37,9 @@ export function WallsPage() {
   }
 
   const handleDuplicate = (wall: Wall) => {
-    const names = new Set(activeProject.walls.map((w) => w.name))
-    const base = wall.name.replace(/ \(copy( \d+)?\)$/i, '')
-    let name = `${base} (copy)`
-    for (let n = 2; names.has(name); n++) name = `${base} (copy ${n})`
-    saveProject({
-      ...activeProject,
-      walls: [...activeProject.walls, { ...wall, id: generateId(), name }],
-    })
-    showToast(`Added "${name}". Openings were not copied.`, 'success')
+    const { project, copy } = duplicateWall(activeProject, wall)
+    saveProject(project)
+    showToast(`Added "${copy.name}". Openings were not copied.`, 'success')
   }
 
   return (

@@ -267,6 +267,20 @@ describe('lighting timeline', () => {
     for (let i = 1; i < LIGHTING_KEYS.length; i++) expect(LIGHTING_KEYS[i].t).toBeGreaterThanOrEqual(LIGHTING_KEYS[i - 1].t)
   })
 
+  it('opens without washing the frame out: restrained scatter, haze and bloom at sunrise', () => {
+    const dawn = sampleLighting(0)
+    const day = sampleLighting(0.5)
+    // The first camera looks towards the low sun, so the halo must stay modest.
+    expect(dawn.bloomStrength).toBeLessThanOrEqual(0.1)
+    expect(dawn.mieCoefficient).toBeLessThanOrEqual(0.005)
+    expect(dawn.turbidity).toBeLessThanOrEqual(5)
+    expect(dawn.fogDensity).toBeLessThan(0.01)
+    // Still a misty morning next to midday.
+    expect(dawn.fogDensity).toBeGreaterThan(day.fogDensity * 2)
+    expect(sampleLighting(0.08).bloomStrength).toBeCloseTo(dawn.bloomStrength, 6)
+    expect(sampleLighting(0.08).fogDensity).toBeCloseTo(dawn.fogDensity, 6)
+  })
+
   it('changes smoothly and identically in both directions', () => {
     const N = 600
     let previous = sampleLighting(0)

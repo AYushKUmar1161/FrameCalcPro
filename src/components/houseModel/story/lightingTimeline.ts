@@ -1,7 +1,11 @@
 import { LIGHTING_PRESETS, type LightingPresetConfig } from '../environment/LightingRig'
 import { clamp01 } from './timeline'
 
-/** Misty sunrise: low sun behind the conifers on the right, thick ground haze. */
+/**
+ * Misty sunrise: low sun behind the conifers on the right, ground haze. The scatter,
+ * haze and bloom are held back on purpose: the camera opens looking towards the sun,
+ * and a stronger halo washes out the frame behind the first heading.
+ */
 export const SUNRISE_LIGHTING: LightingPresetConfig = {
   skyElevation: 5.5,
   skyAzimuth: 124,
@@ -9,21 +13,21 @@ export const SUNRISE_LIGHTING: LightingPresetConfig = {
   keyAzimuth: 124,
   keyColor: 0xffc79c,
   keyIntensity: 3.4,
-  turbidity: 6.5,
+  turbidity: 4.6,
   rayleigh: 2.0,
-  mieCoefficient: 0.009,
-  mieDirectionalG: 0.9,
+  mieCoefficient: 0.0042,
+  mieDirectionalG: 0.86,
   cloudCoverage: 0.3,
   cloudDensity: 0.4,
-  exposure: 0.6,
+  exposure: 0.52,
   environmentIntensity: 1.0,
-  fogDensity: 0.0115,
+  fogDensity: 0.0088,
   groundRadiance: [0.1, 0.1, 0.06],
   interiorGlow: 0.05,
   lanternGlow: 0.3,
   lanternLight: 0,
   windowLight: 0,
-  bloomStrength: 0.16,
+  bloomStrength: 0.07,
   shadowRadius: 3.2,
   studioBackground: 0xede0d4,
 }

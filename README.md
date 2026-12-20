@@ -161,4 +161,6 @@ The output is written to `dist/`. Pushing to `main` runs the linter and the test
 
 ## License
 
-MIT License.
+Copyright (c) 2026 Ayush Kumar. All rights reserved.
+
+The code is public for viewing only. Copying, modifying, distributing or selling it needs written permission. See [LICENSE](LICENSE).
